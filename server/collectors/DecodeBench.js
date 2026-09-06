@@ -55,7 +55,20 @@ const MAX_MAX_TOKENS = 2048;
 const WARMUP_MAX_TOKENS = 32;
 const PER_REQUEST_TIMEOUT_MS = 360_000;
 const WAVE_TIMEOUT_MS = 360_000;
-const HISTORY_LIMIT = 10;
+/**
+ * Runs kept per Spark, newest first.
+ *
+ * Was a hard-coded 10, which silently evicted older runs: comparing several
+ * models across several benchmarks exceeds that within a single session, and
+ * the eviction is invisible -- the history simply gets shorter. Configurable
+ * now, and the default is high enough that a multi-model comparison survives.
+ * Entries are small (a few KB of JSON each), so the cost of keeping them is
+ * negligible next to the cost of silently losing a measurement.
+ */
+const HISTORY_LIMIT = Math.max(
+  1,
+  parseInt(process.env.BENCH_HISTORY_LIMIT || "", 10) || 200,
+);
 /** Hardware sample cadence while a concurrency wave runs (debug timeline). */
 const HARDWARE_SAMPLE_MS = 1_000;
 /** Cap samples per wave so history stays bounded (~2 min). */
@@ -534,8 +547,29 @@ export class DecodeBenchManager {
     return job ? publicJob(job) : null;
   }
 
-  getHistory(sparkId) {
-    return this.historyBySpark.get(sparkId) || [];
+  /**
+   * History for a Spark, newest first.
+   *
+   * With no options this returns the whole list, which is what existing
+   * callers expect. Pass offset/limit to page through it -- the dashboard does
+   * that so a long history does not have to be shipped and rendered whole.
+   *
+   * @param {string} sparkId
+   * @param {{ offset?: number, limit?: number }} [opts]
+   */
+  getHistory(sparkId, opts = {}) {
+    const all = this.historyBySpark.get(sparkId) || [];
+    const { offset, limit } = opts;
+    if (offset == null && limit == null) return all;
+    const start = Number.isInteger(offset) && offset > 0 ? offset : 0;
+    const end =
+      Number.isInteger(limit) && limit > 0 ? start + limit : all.length;
+    return all.slice(start, end);
+  }
+
+  /** Total runs held for a Spark, for pagination controls. */
+  getHistoryCount(sparkId) {
+    return (this.historyBySpark.get(sparkId) || []).length;
   }
 
   /**
@@ -1041,6 +1075,9 @@ function publicJob(job) {
 export const decodeBenchManager = new DecodeBenchManager();
 
 export const DECODE_BENCH_DEFAULTS = {
+  // Exposed so the dashboard can size its pagination and show what
+  // retention is actually in force (settable via env).
+  historyLimit: HISTORY_LIMIT,
   allowedConcurrencies: [...ALLOWED_CONCURRENCIES].sort((a, b) => a - b),
   defaultMaxTokens: DEFAULT_MAX_TOKENS,
   minMaxTokens: MIN_MAX_TOKENS,

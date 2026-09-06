@@ -48,7 +48,20 @@ export const DEFAULT_CONTEXT_SIZES = PREFILL_DEFAULT_CONTEXT_SIZES;
 
 const WARMUP_TARGET_TOKENS = 512;
 const GEN_MAX_TOKENS = 8;
-const HISTORY_LIMIT = 10;
+/**
+ * Runs kept per Spark, newest first.
+ *
+ * Was a hard-coded 10, which silently evicted older runs: comparing several
+ * models across several benchmarks exceeds that within a single session, and
+ * the eviction is invisible -- the history simply gets shorter. Configurable
+ * now, and the default is high enough that a multi-model comparison survives.
+ * Entries are small (a few KB of JSON each), so the cost of keeping them is
+ * negligible next to the cost of silently losing a measurement.
+ */
+const HISTORY_LIMIT = Math.max(
+  1,
+  parseInt(process.env.PREFILL_BENCH_HISTORY_LIMIT || "", 10) || 200,
+);
 /** The overhead correction never removes more than this share of the measured TTFT. */
 export const MAX_OVERHEAD_CORRECTION = 0.5;
 /** Above this overhead share of TTFT the corrected rate is mostly calibration, so the row is flagged. */
@@ -469,8 +482,29 @@ export class PrefillBenchManager {
     return job ? publicJob(job) : null;
   }
 
-  getHistory(sparkId) {
-    return this.historyBySpark.get(sparkId) || [];
+  /**
+   * History for a Spark, newest first.
+   *
+   * With no options this returns the whole list, which is what existing
+   * callers expect. Pass offset/limit to page through it -- the dashboard does
+   * that so a long history does not have to be shipped and rendered whole.
+   *
+   * @param {string} sparkId
+   * @param {{ offset?: number, limit?: number }} [opts]
+   */
+  getHistory(sparkId, opts = {}) {
+    const all = this.historyBySpark.get(sparkId) || [];
+    const { offset, limit } = opts;
+    if (offset == null && limit == null) return all;
+    const start = Number.isInteger(offset) && offset > 0 ? offset : 0;
+    const end =
+      Number.isInteger(limit) && limit > 0 ? start + limit : all.length;
+    return all.slice(start, end);
+  }
+
+  /** Total runs held for a Spark, for pagination controls. */
+  getHistoryCount(sparkId) {
+    return (this.historyBySpark.get(sparkId) || []).length;
   }
 
   getLast(sparkId, port = null) {
@@ -936,3 +970,6 @@ export const PREFILL_BENCH_DEFAULTS = {
   minContextSize: PREFILL_MIN_CONTEXT_SIZE,
   maxContextSize: PREFILL_MAX_CONTEXT_SIZE,
 };
+
+/** Retention in force, for the dashboard's pagination. */
+export const PREFILL_HISTORY_LIMIT = HISTORY_LIMIT;

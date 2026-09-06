@@ -1333,6 +1333,28 @@ app.get("/api/sparks/:id/llm/daily", (req, res) => {
   res.json(llmDaily.getSeries(spark.id, port, { days }));
 });
 
+
+/**
+ * Pagination for benchmark history, from ?offset= and ?limit=.
+ *
+ * Both absent means "whole list", which is what clients written before
+ * pagination existed expect. limit is capped so a stray ?limit=1000000 cannot
+ * make the server serialise an unbounded response.
+ */
+function parseHistoryPaging(query) {
+  const num = (v) => {
+    if (v == null || v === "") return null;
+    const n = parseInt(String(v), 10);
+    return Number.isFinite(n) ? n : null;
+  };
+  const offset = num(query?.offset);
+  const limit = num(query?.limit);
+  return {
+    offset: offset != null && offset > 0 ? offset : null,
+    limit: limit != null && limit > 0 ? Math.min(limit, 200) : null,
+  };
+}
+
 /**
  * Decode throughput benchmark (streaming, post-first-token tok/s).
  *
@@ -1455,7 +1477,13 @@ app.get("/api/sparks/:id/llm/bench", (req, res) => {
   const spark = registry.getSpark(req.params.id);
   if (!spark) return res.status(404).json({ error: "Spark not found" });
   const active = decodeBenchManager.getActive(spark.id);
-  const history = decodeBenchManager.getHistory(spark.id);
+  // Paginated when asked; whole list otherwise, so existing clients are unaffected.
+  const { offset: histOffset, limit: histLimit } = parseHistoryPaging(req.query);
+  const history = decodeBenchManager.getHistory(spark.id, {
+    offset: histOffset,
+    limit: histLimit,
+  });
+  const historyTotal = decodeBenchManager.getHistoryCount(spark.id);
   const portRaw = req.query.port;
   const port =
     portRaw != null && portRaw !== ""
@@ -1469,6 +1497,7 @@ app.get("/api/sparks/:id/llm/bench", (req, res) => {
     active,
     last,
     history,
+    historyTotal,
     defaults: DECODE_BENCH_DEFAULTS,
   });
 });
@@ -1595,7 +1624,12 @@ app.get("/api/sparks/:id/llm/prefill-bench", (req, res) => {
   const spark = registry.getSpark(req.params.id);
   if (!spark) return res.status(404).json({ error: "Spark not found" });
   const active = prefillBenchManager.getActive(spark.id);
-  const history = prefillBenchManager.getHistory(spark.id);
+  const { offset: histOffset, limit: histLimit } = parseHistoryPaging(req.query);
+  const history = prefillBenchManager.getHistory(spark.id, {
+    offset: histOffset,
+    limit: histLimit,
+  });
+  const historyTotal = prefillBenchManager.getHistoryCount(spark.id);
   const portRaw = req.query.port;
   const port =
     portRaw != null && portRaw !== ""
@@ -1609,6 +1643,7 @@ app.get("/api/sparks/:id/llm/prefill-bench", (req, res) => {
     active,
     last,
     history,
+    historyTotal,
     defaults: PREFILL_BENCH_DEFAULTS,
   });
 });
