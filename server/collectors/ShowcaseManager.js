@@ -30,8 +30,15 @@ const ROOT = path.resolve(__dirname, "../..");
 const HISTORY_PATH =
   process.env.SHOWCASE_HISTORY_PATH ||
   path.join(ROOT, "config", "showcase-history.json");
-/** Keep last N finished showcases per Spark (full stream text included). */
-const HISTORY_LIMIT = 20;
+/**
+ * Keep last N finished showcases per Spark (full stream text included).
+ * Override with SHOWCASE_HISTORY_LIMIT; the default is deliberately large so
+ * long benchmark sweeps stay comparable across model swaps.
+ */
+const HISTORY_LIMIT = Math.max(
+  1,
+  parseInt(process.env.SHOWCASE_HISTORY_LIMIT || "", 10) || 200,
+);
 
 const DEFAULT_MAX_TOKENS = 512;
 const MIN_MAX_TOKENS = 64;
@@ -225,8 +232,19 @@ export class ShowcaseManager {
     this._saveHistory();
   }
 
-  getHistory(sparkId) {
-    return (this.historyBySpark.get(sparkId) || []).map(historySummary);
+  /**
+   * Finished showcases for a Spark, newest first.
+   * @param {string} sparkId
+   * @param {{offset?: number, limit?: number}} [opts] omit to return every retained row
+   */
+  getHistory(sparkId, opts = {}) {
+    const all = this.historyBySpark.get(sparkId) || [];
+    const offset = Number.isInteger(opts.offset) && opts.offset > 0 ? opts.offset : 0;
+    const sliced =
+      Number.isInteger(opts.limit) && opts.limit > 0
+        ? all.slice(offset, offset + opts.limit)
+        : all.slice(offset);
+    return sliced.map(historySummary);
   }
 
   /**
@@ -238,6 +256,11 @@ export class ShowcaseManager {
     const list = this.historyBySpark.get(sparkId) || [];
     const found = list.find((r) => r.sessionId === sessionId);
     return found ? { ...found, fromHistory: true } : null;
+  }
+
+  /** Total retained showcases for a Spark (before any offset/limit slicing). */
+  getHistoryCount(sparkId) {
+    return (this.historyBySpark.get(sparkId) || []).length;
   }
 
   clearHistory(sparkId) {

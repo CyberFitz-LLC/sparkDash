@@ -1895,9 +1895,11 @@ app.get("/api/sparks/:id/llm/showcase", (req, res) => {
     return res.status(403).json({ error: "LLM monitoring is disabled for this Spark" });
   }
 
+  const paging = parseHistoryPaging(req.query);
   res.json({
     active: showcaseManager.getActive(spark.id),
-    history: showcaseManager.getHistory(spark.id),
+    history: showcaseManager.getHistory(spark.id, paging),
+    historyTotal: showcaseManager.getHistoryCount(spark.id),
   });
 });
 

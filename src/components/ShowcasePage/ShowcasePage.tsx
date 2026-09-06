@@ -27,6 +27,8 @@ import {
 } from "./showcasePrompts";
 
 const POLL_MS = 300;
+/** Saved runs shown per page in the "Past runs" list. */
+const HISTORY_PAGE_SIZE = 20;
 const DEFAULT_MAX_TOKENS = 512;
 const DEFAULT_PROMPT_TYPE: ShowcasePromptType = "mixed";
 const DEFAULT_TEMPERATURE = 0.7;
@@ -213,6 +215,9 @@ export function ShowcasePage({ sparkId, embedded = false }: ShowcasePageProps) {
   const [aggregatePeakTps, setAggregatePeakTps] = useState(0);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [historyOffset, setHistoryOffset] = useState(0);
+  const [historyTotal, setHistoryTotal] = useState(0);
+  const historyOffsetRef = useRef(0);
   const [history, setHistory] = useState<ShowcaseHistorySummary[]>([]);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [viewingHistory, setViewingHistory] = useState(false);
@@ -493,18 +498,38 @@ export function ShowcasePage({ sparkId, embedded = false }: ShowcasePageProps) {
     });
   }, []);
 
-  const refreshHistory = useCallback(async () => {
-    if (!sparkId) return;
-    setHistoryLoading(true);
-    try {
-      const data = await listShowcase(sparkId);
-      setHistory(data.history || []);
-    } catch {
-      /* ignore list failures in UI */
-    } finally {
-      setHistoryLoading(false);
-    }
-  }, [sparkId]);
+  const refreshHistory = useCallback(
+    async (offsetArg?: number) => {
+      if (!sparkId) return;
+      const offset = Math.max(0, offsetArg ?? historyOffsetRef.current);
+      setHistoryLoading(true);
+      try {
+        const data = await listShowcase(sparkId, {
+          offset,
+          limit: HISTORY_PAGE_SIZE,
+        });
+        const rows = data.history || [];
+        // A page past the end (rows deleted since last look) falls back to page 1.
+        if (!rows.length && offset > 0) {
+          historyOffsetRef.current = 0;
+          setHistoryOffset(0);
+          const first = await listShowcase(sparkId, { limit: HISTORY_PAGE_SIZE });
+          setHistory(first.history || []);
+          setHistoryTotal(first.historyTotal ?? (first.history?.length || 0));
+          return;
+        }
+        setHistory(rows);
+        setHistoryTotal(data.historyTotal ?? offset + rows.length);
+        historyOffsetRef.current = offset;
+        setHistoryOffset(offset);
+      } catch {
+        /* ignore list failures in UI */
+      } finally {
+        setHistoryLoading(false);
+      }
+    },
+    [sparkId]
+  );
 
   useEffect(() => {
     void refreshHistory();
@@ -515,7 +540,7 @@ export function ShowcasePage({ sparkId, embedded = false }: ShowcasePageProps) {
   }, [historyOpen, refreshHistory]);
 
   useEffect(() => {
-    if (runFinished) void refreshHistory();
+    if (runFinished) void refreshHistory(0);
   }, [runFinished, refreshHistory]);
 
   const pollOnce = useCallback(
@@ -708,6 +733,9 @@ export function ShowcasePage({ sparkId, embedded = false }: ShowcasePageProps) {
     try {
       await clearShowcaseHistory(sparkId);
       setHistory([]);
+      setHistoryTotal(0);
+      setHistoryOffset(0);
+      historyOffsetRef.current = 0;
       if (viewingHistory) {
         setViewingHistory(false);
         setStreams([]);
@@ -1118,6 +1146,37 @@ export function ShowcasePage({ sparkId, embedded = false }: ShowcasePageProps) {
                   );
                 })}
               </ul>
+            )}
+            {historyTotal > HISTORY_PAGE_SIZE && (
+              <div className="showcase-history__pager">
+                <button
+                  type="button"
+                  className="showcase-btn showcase-btn--ghost"
+                  disabled={historyLoading || historyOffset <= 0}
+                  onClick={() =>
+                    void refreshHistory(historyOffset - HISTORY_PAGE_SIZE)
+                  }
+                >
+                  ‹ Newer
+                </button>
+                <span className="showcase-history__pager-label">
+                  {historyOffset + 1}–{historyOffset + history.length} of{" "}
+                  {historyTotal}
+                </span>
+                <button
+                  type="button"
+                  className="showcase-btn showcase-btn--ghost"
+                  disabled={
+                    historyLoading ||
+                    historyOffset + HISTORY_PAGE_SIZE >= historyTotal
+                  }
+                  onClick={() =>
+                    void refreshHistory(historyOffset + HISTORY_PAGE_SIZE)
+                  }
+                >
+                  Older ›
+                </button>
+              </div>
             )}
           </div>
         )}
