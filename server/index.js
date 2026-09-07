@@ -40,6 +40,10 @@ import {
   normalizeQualityOptions,
 } from "./collectors/QualityBench.js";
 import { showcaseManager } from "./collectors/ShowcaseManager.js";
+import {
+  intelligenceBenchManager,
+  INTELLIGENCE_DEFAULTS,
+} from "./collectors/IntelligenceBench.js";
 import { aggregateResults, facets } from "./results/aggregate.js";
 import { llmProbeHost } from "./collectors/llmHost.js";
 import { onceClose, resolveLlmHttpTarget } from "./collectors/llmTunnel.js";
@@ -561,13 +565,14 @@ app.get("/api/results", (req, res) => {
     (s) => !sparkIdFilter || s.id === sparkIdFilter
   );
 
-  const stores = { decode: [], prefill: [], showcase: [] };
+  const stores = { decode: [], prefill: [], showcase: [], intelligence: [] };
   for (const s of sparks) {
     // Whole history per store; retention is bounded per Spark, so this stays
     // small enough to sort and filter client-side.
     stores.decode.push(...decodeBenchManager.getHistory(s.id));
     stores.prefill.push(...prefillBenchManager.getHistory(s.id));
     stores.showcase.push(...showcaseManager.getHistory(s.id));
+    stores.intelligence.push(...intelligenceBenchManager.getHistory(s.id));
   }
 
   const sinceRaw = req.query.since;
@@ -1948,6 +1953,78 @@ app.get("/api/sparks/:id/llm/showcase", (req, res) => {
     history: showcaseManager.getHistory(spark.id, paging),
     historyTotal: showcaseManager.getHistoryCount(spark.id),
   });
+});
+
+/**
+ * Intelligence benchmark (MMLU-Pro / GPQA) for a Spark.
+ *
+ * Runs the existing capability_eval.py harness. Single-flight by design: the
+ * eval consumes request slots on the same model that serves live traffic, so a
+ * second concurrent run would starve it.
+ */
+app.post("/api/sparks/:id/llm/intelligence", (req, res) => {
+  const spark = registry.getSpark(req.params.id);
+  if (!spark) return res.status(404).json({ error: "Spark not found" });
+  if (spark.workerNode) {
+    return res.status(403).json({ error: "Worker nodes do not expose a local LLM API" });
+  }
+  if (spark.llmMonitoring === false) {
+    return res.status(403).json({ error: "LLM monitoring is disabled for this Spark" });
+  }
+  try {
+    const job = intelligenceBenchManager.start({
+      sparkId: spark.id,
+      port: req.body?.port,
+      modelId: req.body?.modelId,
+      benchmark: req.body?.benchmark,
+      n: req.body?.n,
+      seed: req.body?.seed,
+      concurrency: req.body?.concurrency,
+      maxTokens: req.body?.maxTokens,
+      thinking: req.body?.thinking !== false,
+    });
+    res.status(202).json(job);
+  } catch (err) {
+    res.status(err.status || 500).json({ error: err.message });
+  }
+});
+
+app.get("/api/sparks/:id/llm/intelligence", (req, res) => {
+  const spark = registry.getSpark(req.params.id);
+  if (!spark) return res.status(404).json({ error: "Spark not found" });
+  const { offset, limit } = parseHistoryPaging(req.query);
+  res.json({
+    active: intelligenceBenchManager.getActive(spark.id),
+    history: intelligenceBenchManager.getHistory(spark.id, { offset, limit }),
+    historyTotal: intelligenceBenchManager.getHistoryCount(spark.id),
+    defaults: INTELLIGENCE_DEFAULTS,
+  });
+});
+
+app.get("/api/sparks/:id/llm/intelligence/:benchId", (req, res) => {
+  const spark = registry.getSpark(req.params.id);
+  if (!spark) return res.status(404).json({ error: "Spark not found" });
+  const job = intelligenceBenchManager.getJob(req.params.benchId);
+  if (!job) return res.status(404).json({ error: "Run not found" });
+  res.json(job);
+});
+
+app.delete("/api/sparks/:id/llm/intelligence/:benchId", (req, res) => {
+  const spark = registry.getSpark(req.params.id);
+  if (!spark) return res.status(404).json({ error: "Spark not found" });
+  const job = intelligenceBenchManager.cancel(req.params.benchId);
+  if (!job) return res.status(404).json({ error: "No running run with that id" });
+  res.json(job);
+});
+
+app.delete("/api/sparks/:id/llm/intelligence", (req, res) => {
+  const spark = registry.getSpark(req.params.id);
+  if (!spark) return res.status(404).json({ error: "Spark not found" });
+  if (intelligenceBenchManager.getActive(spark.id)) {
+    return res.status(409).json({ error: "Cannot clear history while a run is in progress" });
+  }
+  intelligenceBenchManager.clearHistory(spark.id);
+  res.json({ success: true });
 });
 
 /** Clear finished showcase history for a Spark. Does not cancel a running session. */

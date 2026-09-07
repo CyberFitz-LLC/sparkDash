@@ -15,6 +15,7 @@ import {
 import { BenchmarkDialog } from "./BenchmarkDialog";
 import { PrefillBenchDialog } from "./PrefillBenchDialog";
 import { QualityBenchDialog } from "./QualityBenchDialog";
+import { IntelligenceDialog } from "./IntelligenceDialog";
 import { LlmDailyChart } from "./LlmDailyChart";
 import { LlmTokenTotals } from "./LlmTokenTotals";
 import { ENGINE_GENERATED_LABEL, ENGINE_GENERATED_TITLE } from "./tokenTotalsCopy";
@@ -109,12 +110,15 @@ function LlmLaunchers({
   modelId,
   onLaunch,
   onRemoteLaunch,
+  onIntelligence,
 }: {
   sparkId: string;
   llmPort: number;
   modelId?: string | null;
   onLaunch: (kind: BenchKind) => void;
   onRemoteLaunch: (kind: BenchKind, target: LlmBenchTarget) => void;
+  /** CyberFitz: open the MMLU-Pro / GPQA (capability harness) dialog. */
+  onIntelligence?: () => void;
 }) {
   const [remoteOpen, setRemoteOpen] = useState(false);
   const [hostDraft, setHostDraft] = useState(() => readStoredRemote().host);
@@ -197,6 +201,16 @@ function LlmLaunchers({
           <ExpandIcon className="h-3.5 w-3.5" />
           Showcase
         </button>
+        {onIntelligence && (
+          <button
+            type="button"
+            onClick={onIntelligence}
+            className="btn btn--sm"
+            title="Intelligence: MMLU-Pro / GPQA through the spark-bench capability harness, no token cap. Long-running; one at a time."
+          >
+            Intelligence
+          </button>
+        )}
         <button
           type="button"
           onClick={() => {
@@ -397,6 +411,7 @@ export function LlmPanel({
   const [saveError, setSaveError] = useState<string | null>(null);
   const [engineInfoOpen, setEngineInfoOpen] = useState(false);
   const [openBench, setOpenBench] = useState<BenchKind | null>(null);
+  const [intelligenceOpen, setIntelligenceOpen] = useState(false);
   const [remoteTarget, setRemoteTarget] = useState<LlmBenchTarget | null>(null);
   const launchLocal = useCallback((kind: BenchKind) => {
     setRemoteTarget(null);
@@ -710,6 +725,7 @@ export function LlmPanel({
             modelId={llm?.modelId}
             onLaunch={launchLocal}
             onRemoteLaunch={launchRemote}
+            onIntelligence={() => setIntelligenceOpen(true)}
           />
           <LlmDailyChart sparkId={sparkId} llmPort={llmPort} />
           <LlmTokenTotals sparkId={sparkId} llmPort={llmPort} />
@@ -879,6 +895,7 @@ export function LlmPanel({
             modelId={llm?.modelId}
             onLaunch={launchLocal}
             onRemoteLaunch={launchRemote}
+            onIntelligence={() => setIntelligenceOpen(true)}
           />
           {llm?.posture && (
             <div className="sp-chips">
@@ -932,6 +949,13 @@ export function LlmPanel({
         sparkName={sparkName ?? null}
         engine={remoteTarget ? null : llm?.backend ?? null}
         posture={remoteTarget ? null : llm?.posture ?? null}
+      />
+      <IntelligenceDialog
+        open={intelligenceOpen}
+        onClose={() => setIntelligenceOpen(false)}
+        sparkId={sparkId}
+        llmPort={llmPort}
+        modelId={llm?.modelId ?? null}
       />
     </Panel>
   );

@@ -1636,3 +1636,78 @@ export interface ResultsResponse {
   total: number;
   facets: ResultFacets;
 }
+
+// ─── intelligence benchmark (MMLU-Pro / GPQA) ─────────
+export interface IntelligenceSummary {
+  benchmark: string;
+  model: string;
+  thinking: boolean;
+  n: number;
+  seed: number;
+  concurrency: number;
+  max_tokens: number;
+  accuracy_pct: number;
+  correct: number;
+  /** Weighted across items: MMLU-Pro options counts vary, GPQA is uniformly 4-way. */
+  random_baseline_pct: number;
+  unparsed: number;
+  truncated_at_max_tokens: number;
+  errors: number;
+  mean_completion_tokens: number | null;
+  wall_minutes: number;
+  by_category: Record<string, { correct: number; n: number; pct: number }>;
+}
+
+export interface IntelligenceJob {
+  benchId: string;
+  sparkId: string;
+  status: "running" | "completed" | "failed" | "cancelled";
+  startedAt: number;
+  completedAt: number | null;
+  config: {
+    port: number | null;
+    modelId: string | null;
+    benchmark: string;
+    n: number;
+    seed: number;
+    concurrency: number;
+    maxTokens: number;
+    thinking: boolean;
+    endpoint?: string | null;
+    backfilled?: boolean;
+  };
+  progress: { done: number; total: number | null; accuracyPct: number | null };
+  summary: IntelligenceSummary | null;
+  error: string | null;
+  durationMs: number;
+}
+
+export interface IntelligenceDefaults {
+  benchmarks: string[];
+  defaultBenchmark: string;
+  defaultN: number;
+  maxN: number;
+  defaultConcurrency: number;
+  maxConcurrency: number;
+  defaultMaxTokens: number;
+  historyLimit: number;
+}
+
+export interface IntelligenceListResponse {
+  active: IntelligenceJob | null;
+  history: IntelligenceJob[];
+  historyTotal: number;
+  defaults: IntelligenceDefaults;
+}
+
+export interface StartIntelligenceRequest {
+  port: number;
+  modelId: string;
+  benchmark: string;
+  /** 0 means the whole split. */
+  n: number;
+  seed?: number;
+  concurrency?: number;
+  maxTokens?: number;
+  thinking?: boolean;
+}

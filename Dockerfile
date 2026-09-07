@@ -42,8 +42,14 @@ RUN npm prune --omit=dev --no-audit --no-fund \
 FROM ${NODE_IMAGE}
 
 # SSH client + sshpass for remote Sparks; util-linux provides nsenter for host GPU/net
+# python3 + pandas run the capability (MMLU-Pro / GPQA) harness, which is
+# reused as-is rather than reimplemented in JS. pyarrow is not packaged for
+# bookworm but publishes a prebuilt aarch64 wheel, and pandas needs it to read
+# the MMLU-Pro parquet; GPQA is CSV and needs only pandas.
 RUN apt-get update && apt-get install -y --no-install-recommends \
     openssh-client sshpass procps util-linux iproute2 \
+    python3 python3-pandas python3-pip \
+    && pip3 install --no-cache-dir --break-system-packages pyarrow \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
