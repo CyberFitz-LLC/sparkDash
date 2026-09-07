@@ -40,6 +40,7 @@ import {
   normalizeQualityOptions,
 } from "./collectors/QualityBench.js";
 import { showcaseManager } from "./collectors/ShowcaseManager.js";
+import { aggregateResults, facets } from "./results/aggregate.js";
 import { llmProbeHost } from "./collectors/llmHost.js";
 import { onceClose, resolveLlmHttpTarget } from "./collectors/llmTunnel.js";
 import { formatLlmBaseUrl, parseLlmTargetInput } from "../src/shared/llmTarget.js";
@@ -543,6 +544,52 @@ registerLlmTokenTotalsRoute(app, llmTokenLedger);
 // Never return SSH passwords in any response
 app.get("/api/sparks", (_req, res) => {
   res.json({ sparks: registry.publicSparks });
+});
+
+/**
+ * Every recorded benchmark, normalized into one row shape for cross-model
+ * comparison. Read-only: runs are still launched from the per-Spark dialogs.
+ *
+ * A decode job contributes one row PER CONCURRENCY LEVEL and a prefill job one
+ * row per context size, so "compare these models at c=4" is expressible.
+ *
+ * Query: ?kind=&modelId=&sparkId=&since=&offset=&limit=
+ */
+app.get("/api/results", (req, res) => {
+  const sparkIdFilter = req.query.sparkId ? String(req.query.sparkId) : null;
+  const sparks = registry.publicSparks.filter(
+    (s) => !sparkIdFilter || s.id === sparkIdFilter
+  );
+
+  const stores = { decode: [], prefill: [], showcase: [] };
+  for (const s of sparks) {
+    // Whole history per store; retention is bounded per Spark, so this stays
+    // small enough to sort and filter client-side.
+    stores.decode.push(...decodeBenchManager.getHistory(s.id));
+    stores.prefill.push(...prefillBenchManager.getHistory(s.id));
+    stores.showcase.push(...showcaseManager.getHistory(s.id));
+  }
+
+  const sinceRaw = req.query.since;
+  const since =
+    sinceRaw != null && sinceRaw !== "" ? parseInt(String(sinceRaw), 10) : undefined;
+
+  const all = aggregateResults(stores, {
+    kind: req.query.kind ? String(req.query.kind) : undefined,
+    modelId: req.query.modelId ? String(req.query.modelId) : undefined,
+    sparkId: sparkIdFilter || undefined,
+    since: Number.isFinite(since) ? since : undefined,
+  });
+
+  // Facets are computed before paging so the filter controls list every value
+  // present, not just those on the current page.
+  const available = facets(all);
+
+  const { offset, limit } = parseHistoryPaging(req.query);
+  const start = offset ?? 0;
+  const rows = limit != null ? all.slice(start, start + limit) : all.slice(start);
+
+  res.json({ rows, total: all.length, facets: available });
 });
 
 // Ephemeral connectivity test — does not persist or start a monitor

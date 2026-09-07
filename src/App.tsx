@@ -32,6 +32,7 @@ import {
   ListIcon,
   PanelLeftIcon,
   TokensIcon,
+  ChartIcon,
 } from "./components/ui/icons";
 import { ConnectionBanner } from "./components/ui/ConnectionBanner";
 import { ErrorBanner } from "./components/ui/ErrorBanner";
@@ -41,6 +42,7 @@ import {
   ENERGY_ID,
   OVERVIEW_ID,
   TOKENS_ID,
+  COMPARE_ID,
   benchId,
   benchTypeOf,
   idToPath,
@@ -48,6 +50,7 @@ import {
   isStaleSparkId,
 } from "./constants";
 import { TokensPage } from "./components/TokensPage/TokensPage";
+import { ComparePage } from "./components/ComparePage/ComparePage";
 import { EnergyPage } from "./components/EnergyPage/EnergyPage";
 import { ActivityPage } from "./components/ActivityPage/ActivityPage";
 import { BenchPage } from "./components/bench/BenchPage";
@@ -439,6 +442,7 @@ function DashboardApp() {
     ];
     cmds.push(
       { id: "nav:tokens", group: "Go to", label: "Token totals", hint: "Page", icon: <TokensIcon className="h-4 w-4" />, keywords: "llm tokens generated prompt cached usage", run: () => navigate(TOKENS_ID) },
+      { id: "nav:compare", group: "Go to", label: "Compare models", hint: "Page", icon: <ChartIcon className="h-4 w-4" />, keywords: "compare models results benchmark intelligence quality mmlu gpqa", run: () => navigate(COMPARE_ID) },
       { id: "nav:energy", group: "Go to", label: "Fleet energy", hint: "Page", icon: <BoltIcon className="h-4 w-4" />, keywords: "power kwh watts cost electricity", run: () => navigate(ENERGY_ID) },
       { id: "nav:showcase", group: "Go to", label: "Showcase", hint: "Page", icon: <TerminalIcon className="h-4 w-4" />, keywords: "prompts terminals stream demo", run: () => navigate(SHOWCASE_ID) },
       { id: "nav:activity", group: "Go to", label: "Activity", hint: "Page", icon: <ListIcon className="h-4 w-4" />, keywords: "events log history recent", run: () => navigate(ACTIVITY_ID) }
@@ -545,6 +549,8 @@ function DashboardApp() {
                 <EnergyPage sparks={displaySparks} settings={settings} onSelectSpark={navigate} />
               ) : activeId === ACTIVITY_ID ? (
                 <ActivityPage sparks={displaySparks} onSelectSpark={navigate} />
+              ) : activeId === COMPARE_ID ? (
+                <ComparePage />
               ) : activeId === SHOWCASE_ID ? (
                 <ShowcaseView sparks={displaySparks} />
               ) : benchType ? (

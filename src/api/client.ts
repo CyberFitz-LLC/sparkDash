@@ -8,6 +8,7 @@ import type {
   DecodeBenchListResponse,
   FleetEnergy,
   HealthResponse,
+  ResultsResponse,
   HermesBatchUpdateResponse,
   HermesUpdatesResponse,
   LauncherAction,
@@ -773,4 +774,28 @@ export interface GpuHistoryResponse {
 
 export function getGpuHistory(sparkId: string, windowMs: number): Promise<GpuHistoryResponse> {
   return apiFetch<GpuHistoryResponse>(`/api/sparks/${encodeURIComponent(sparkId)}/gpu-history?windowMs=${Math.round(windowMs)}`);
+// ─── cross-model comparison ───────────────────────────
+/**
+ * Every recorded benchmark, normalized for comparison.
+ * Omit `opts` for everything; filters are applied server-side.
+ */
+export function listResults(opts?: {
+  kind?: string;
+  modelId?: string;
+  sparkId?: string;
+  since?: number;
+  offset?: number;
+  limit?: number;
+}): Promise<ResultsResponse> {
+  const params = new URLSearchParams();
+  for (const key of ["kind", "modelId", "sparkId"] as const) {
+    const v = opts?.[key];
+    if (v) params.set(key, String(v));
+  }
+  for (const key of ["since", "offset", "limit"] as const) {
+    const v = opts?.[key];
+    if (v != null && Number.isFinite(v)) params.set(key, String(Math.trunc(v)));
+  }
+  const q = params.toString();
+  return apiFetch(`/api/results${q ? `?${q}` : ""}`);
 }

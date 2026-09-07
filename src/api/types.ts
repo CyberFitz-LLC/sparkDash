@@ -1562,4 +1562,77 @@ export class ToolEvalApiError extends Error {
     this.errors = errors;
     this.active = active;
   }
+// ─── cross-model comparison ───────────────────────────
+/** One normalized benchmark measurement. Speed rows are per concurrency level. */
+export interface ResultRow {
+  resultId: string;
+  runId: string;
+  kind: "decode" | "prefill" | "showcase" | "intelligence" | "quality";
+  sparkId: string;
+  /** Recorded on the run itself, never a live probe. */
+  modelId: string | null;
+  port: number | null;
+  startedAt: number | null;
+  completedAt: number | null;
+  status: string;
+  error: string | null;
+  params: {
+    concurrency?: number;
+    contextSize?: number;
+    promptTokens?: number;
+    maxTokens?: number;
+    promptType?: string;
+    temperature?: number;
+    thinking?: boolean;
+    benchmark?: string;
+    n?: number;
+    seed?: number;
+    promptSetVersion?: string;
+    rubricVersion?: string;
+    judgeModel?: string;
+  };
+  metrics: {
+    decodeTps?: number;
+    medianDecodeTps?: number;
+    maxDecodeTps?: number;
+    aggregateDecodeTps?: number;
+    prefillTps?: number;
+    ttftMs?: number;
+    streams?: number;
+    streamsOk?: number;
+    streamsFailed?: number;
+    totalDecodeTokens?: number;
+    totalTokens?: number;
+    serverGenerationTps?: number;
+    completionTokens?: number;
+    accuracyPct?: number;
+    randomBaselinePct?: number;
+    unparsed?: number;
+    truncated?: number;
+    meanCompletionTokens?: number;
+    wallMinutes?: number;
+    qualityScore?: number;
+    promptsScored?: number;
+    promptsFailed?: number;
+  };
+  /** Intelligence only: accuracy is a floor, not a measurement. */
+  unreliable?: boolean;
+  byCategory?: Record<string, { correct: number; n: number; pct: number }> | null;
+  dimensions?: Record<string, number> | null;
+}
+
+export interface ResultFacets {
+  models: string[];
+  kinds: string[];
+  ports: number[];
+  concurrencies: number[];
+  contextSizes: number[];
+  promptTypes: string[];
+  benchmarks: string[];
+}
+
+export interface ResultsResponse {
+  rows: ResultRow[];
+  total: number;
+  facets: ResultFacets;
 }
