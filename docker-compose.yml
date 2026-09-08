@@ -74,6 +74,13 @@ services:
       - PREFILL_BENCH_HISTORY_PATH=/nas/history/prefill-bench-history.json
       - SHOWCASE_HISTORY_PATH=/nas/history/showcase-history.json
       - INTELLIGENCE_HISTORY_PATH=/nas/history/intelligence-history.json
+      - JUDGED_QUALITY_HISTORY_PATH=/nas/history/quality-history.json
+      # Judge for the quality benchmark, via the LiteLLM gateway (never
+      # headroom-ua-proxy directly: that bypasses LiteLLM retry handling).
+      # Value comes from ./.env, which is gitignored.
+      - LITELLM_API_KEY=${LITELLM_API_KEY:-}
+      - JUDGE_BASE_URL=${JUDGE_BASE_URL:-https://litellm.jtpa.net/v1}
+      - JUDGE_MODEL=${JUDGE_MODEL:-haiku-max}
       # Harness location and where its per-run artefacts land. The outdir is on
       # the NAS so summaries and raw jsonl survive a container rebuild.
       - CAPABILITY_EVAL_PATH=/spark-bench/capability_eval.py
