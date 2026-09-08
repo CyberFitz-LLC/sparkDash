@@ -1569,8 +1569,10 @@ export interface ResultRow {
   runId: string;
   kind: "decode" | "prefill" | "showcase" | "intelligence" | "quality";
   sparkId: string;
-  /** Recorded on the run itself, never a live probe. */
+  /** Recorded on the run itself, never a live probe. Canonical after aliasing. */
   modelId: string | null;
+  /** Present only when an alias was applied; the id as originally recorded. */
+  rawModelId?: string;
   port: number | null;
   startedAt: number | null;
   completedAt: number | null;

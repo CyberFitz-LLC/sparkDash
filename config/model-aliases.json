@@ -1,0 +1,5 @@
+{
+  "_comment": "Maps a recorded model id onto its canonical name so one model does not occupy two rows in the comparison view. Format: \"recorded-id\": \"canonical-id\". Nothing is inferred: an id absent from this file is used exactly as recorded. Edits take effect without a restart.",
+  "_why_this_entry": "The Spark serves this checkpoint under a --served-model-name. Its container is launched with '--model-path RadixArk/Qwen3.8-27B-NVFP4 --served-model-name qwen3.8-27b-sglang', so both strings name the same weights; /v1/models advertises the latter, which is also what LiteLLM lanes request.",
+  "RadixArk/Qwen3.8-27B-NVFP4": "qwen3.8-27b-sglang"
+}

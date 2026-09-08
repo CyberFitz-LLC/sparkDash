@@ -1,3 +1,5 @@
+import { canonicalModelId, loadAliases } from "./modelIdentity.js";
+
 /**
  * Normalize every recorded benchmark into one flat row shape so models can be
  * compared across speed, quality and intelligence in a single view.
@@ -245,13 +247,22 @@ const BUILDERS = {
  * @param {Record<string, object[]>} stores keyed by kind
  * @param {{kind?: string, modelId?: string, sparkId?: string, since?: number}} [filter]
  */
-export function aggregateResults(stores = {}, filter = {}) {
+export function aggregateResults(stores = {}, filter = {}, aliases = null) {
   let rows = [];
   for (const [kind, records] of Object.entries(stores)) {
     const build = BUILDERS[kind];
     if (!build || !Array.isArray(records)) continue;
     for (const rec of records) rows = rows.concat(build(rec));
   }
+
+  // Collapse ids that name the same model. Applied BEFORE filtering so a filter
+  // or facet uses the canonical name. The recorded id is kept as rawModelId so
+  // an alias is always visible rather than silently rewriting history.
+  const map = aliases || loadAliases();
+  rows = rows.map((r) => {
+    const canon = canonicalModelId(r.modelId, map);
+    return canon === r.modelId ? r : { ...r, modelId: canon, rawModelId: r.modelId };
+  });
 
   if (filter.kind) rows = rows.filter((r) => r.kind === filter.kind);
   if (filter.modelId) rows = rows.filter((r) => r.modelId === filter.modelId);

@@ -45,6 +45,7 @@ import {
   INTELLIGENCE_DEFAULTS,
 } from "./collectors/IntelligenceBench.js";
 import { aggregateResults, facets } from "./results/aggregate.js";
+import { resolveServedModelId } from "./results/modelIdentity.js";
 import { llmProbeHost } from "./collectors/llmHost.js";
 import { onceClose, resolveLlmHttpTarget } from "./collectors/llmTunnel.js";
 import { formatLlmBaseUrl, parseLlmTargetInput } from "../src/shared/llmTarget.js";
@@ -1467,6 +1468,12 @@ app.post("/api/sparks/:id/llm/bench", async (req, res) => {
     modelId = llm?.modelId || null;
   }
 
+  // Prefer the name the server advertises on /v1/models. LlmProbe may report a
+  // checkpoint path instead (it prefers props.model_path, which is right for
+  // llama.cpp), and recording that splits one model across two rows in the
+  // comparison view. Falls back to whatever we had if the probe fails.
+  modelId = (await resolveServedModelId(port)) || modelId;
+
   try {
     if (!consumeBenchStartQuota(req, res)) return;
     const benchDebug = Boolean(getSettings().benchDebugTraces);
@@ -1650,6 +1657,12 @@ app.post("/api/sparks/:id/llm/prefill-bench", async (req, res) => {
     modelId = llm?.modelId || null;
     contextLength = Number(llm?.contextLength) > 0 ? Number(llm.contextLength) : null;
   }
+
+  // Prefer the name the server advertises on /v1/models. LlmProbe may report a
+  // checkpoint path instead (it prefers props.model_path, which is right for
+  // llama.cpp), and recording that splits one model across two rows in the
+  // comparison view. Falls back to whatever we had if the probe fails.
+  modelId = (await resolveServedModelId(port)) || modelId;
 
   try {
     if (!consumeBenchStartQuota(req, res)) return;
@@ -1878,7 +1891,7 @@ app.delete("/api/sparks/:id/llm/quality-bench/:benchId", (req, res) => {
  * Returns 202 { sessionId }; poll GET for deltas; DELETE :sessionId to cancel.
  * Finished runs are archived; GET collection lists history; DELETE collection clears it.
  */
-app.post("/api/sparks/:id/llm/showcase", (req, res) => {
+app.post("/api/sparks/:id/llm/showcase", async (req, res) => {
   const spark = registry.getSpark(req.params.id);
   if (!spark) return res.status(404).json({ error: "Spark not found" });
   if (spark.workerNode) {
@@ -1915,6 +1928,12 @@ app.post("/api/sparks/:id/llm/showcase", (req, res) => {
       llmList[0];
     modelId = llm?.modelId || null;
   }
+
+  // Prefer the name the server advertises on /v1/models. LlmProbe may report a
+  // checkpoint path instead (it prefers props.model_path, which is right for
+  // llama.cpp), and recording that splits one model across two rows in the
+  // comparison view. Falls back to whatever we had if the probe fails.
+  modelId = (await resolveServedModelId(port)) || modelId;
 
   try {
     const result = showcaseManager.start({
@@ -1962,7 +1981,7 @@ app.get("/api/sparks/:id/llm/showcase", (req, res) => {
  * eval consumes request slots on the same model that serves live traffic, so a
  * second concurrent run would starve it.
  */
-app.post("/api/sparks/:id/llm/intelligence", (req, res) => {
+app.post("/api/sparks/:id/llm/intelligence", async (req, res) => {
   const spark = registry.getSpark(req.params.id);
   if (!spark) return res.status(404).json({ error: "Spark not found" });
   if (spark.workerNode) {
@@ -1972,10 +1991,14 @@ app.post("/api/sparks/:id/llm/intelligence", (req, res) => {
     return res.status(403).json({ error: "LLM monitoring is disabled for this Spark" });
   }
   try {
+    // Label the run with what the server actually serves, not what the panel
+    // displays: LlmProbe may show a checkpoint path, and the two names would
+    // split one model across two rows in the comparison view.
+    const served = await resolveServedModelId(req.body?.port);
     const job = intelligenceBenchManager.start({
       sparkId: spark.id,
       port: req.body?.port,
-      modelId: req.body?.modelId,
+      modelId: served || req.body?.modelId,
       benchmark: req.body?.benchmark,
       n: req.body?.n,
       seed: req.body?.seed,

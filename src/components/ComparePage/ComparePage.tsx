@@ -52,6 +52,8 @@ interface ModelSummary {
   judgeTriples: Set<string>;
   /** An intelligence run whose accuracy is a floor, not a measurement. */
   hasUnreliable: boolean;
+  /** Other recorded ids folded in by config/model-aliases.json. */
+  aliasedFrom: Set<string>;
 }
 
 const best = (a: number | undefined, b: number | undefined) =>
@@ -118,7 +120,14 @@ export function ComparePage() {
     const get = (id: string) => {
       let m = byModel.get(id);
       if (!m) {
-        m = { modelId: id, runs: 0, lastRun: 0, judgeTriples: new Set(), hasUnreliable: false };
+        m = {
+          modelId: id,
+          runs: 0,
+          lastRun: 0,
+          judgeTriples: new Set(),
+          hasUnreliable: false,
+          aliasedFrom: new Set(),
+        };
         byModel.set(id, m);
       }
       return m;
@@ -128,6 +137,7 @@ export function ComparePage() {
       if (!r.modelId) continue;
       const m = get(r.modelId);
       m.runs += 1;
+      if (r.rawModelId) m.aliasedFrom.add(r.rawModelId);
       m.lastRun = Math.max(m.lastRun, r.startedAt ?? 0);
 
       if (r.kind === "decode" && r.params.concurrency === concurrency) {
@@ -318,8 +328,20 @@ export function ComparePage() {
               ) : (
                 matrix.map((m) => (
                   <tr key={m.modelId}>
-                    <td className="compare-model" title={m.modelId}>
+                    <td
+                      className="compare-model"
+                      title={
+                        m.aliasedFrom.size
+                          ? `${m.modelId}\nalso recorded as: ${[...m.aliasedFrom].join(", ")}`
+                          : m.modelId
+                      }
+                    >
                       {shortModel(m.modelId)}
+                      {m.aliasedFrom.size ? (
+                        <span className="compare-alias" title="Rows merged via config/model-aliases.json">
+                          ≡
+                        </span>
+                      ) : null}
                       {m.hasUnreliable ? (
                         <span
                           className="compare-flag"
@@ -447,8 +469,16 @@ export function ComparePage() {
                 filtered.map((r) => (
                   <tr key={r.resultId} className={r.error ? "is-errored" : undefined}>
                     <td>{fmtDate(r.startedAt)}</td>
-                    <td className="compare-model" title={r.modelId ?? ""}>
+                    <td
+                      className="compare-model"
+                      title={
+                        r.rawModelId
+                          ? `${r.modelId}\nrecorded as: ${r.rawModelId}`
+                          : (r.modelId ?? "")
+                      }
+                    >
                       {r.modelId ? shortModel(r.modelId) : DASH}
+                      {r.rawModelId ? <span className="compare-alias">≡</span> : null}
                     </td>
                     <td>{r.kind}</td>
                     <td>{r.port ? `:${r.port}` : DASH}</td>

@@ -889,3 +889,10 @@ html {
   border: 1px solid var(--color-accent);
   font-size: 0.75rem;
 }
+
+.compare-alias {
+  margin-left: 0.3rem;
+  color: var(--color-muted);
+  font-size: 0.7rem;
+  cursor: help;
+}
