@@ -74,6 +74,10 @@ services:
       - PREFILL_BENCH_HISTORY_PATH=/nas/history/prefill-bench-history.json
       - SHOWCASE_HISTORY_PATH=/nas/history/showcase-history.json
       - INTELLIGENCE_HISTORY_PATH=/nas/history/intelligence-history.json
+      # Running jobs are written here the moment they start, with the
+      # harness pid, so a run can never vanish unsupervised. Recovered on
+      # boot: its summary is imported if it landed, else archived failed.
+      - INTELLIGENCE_ACTIVE_PATH=/nas/history/intelligence-active.json
       - JUDGED_QUALITY_HISTORY_PATH=/nas/history/quality-history.json
       # Judge for the quality benchmark, via the LiteLLM gateway (never
       # headroom-ua-proxy directly: that bypasses LiteLLM retry handling).

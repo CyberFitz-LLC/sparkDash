@@ -26,6 +26,17 @@ const ROOT = path.resolve(import.meta.dirname, "../..");
 const HISTORY_PATH =
   process.env.INTELLIGENCE_HISTORY_PATH ||
   path.join(ROOT, "config", "intelligence-history.json");
+/**
+ * Running jobs are persisted HERE the moment they start, with the child's pid.
+ *
+ * A four-hour GPQA run was once lost outright: the manager stopped tracking it
+ * while the harness kept working, so nothing supervised it, nothing captured
+ * its exit, and it left no trace. History alone cannot prevent that -- it is
+ * only written on completion, so a run that never completes is invisible.
+ */
+const ACTIVE_PATH =
+  process.env.INTELLIGENCE_ACTIVE_PATH ||
+  HISTORY_PATH.replace(/\.json$/, "-active.json");
 const EVAL_PATH =
   process.env.CAPABILITY_EVAL_PATH || "/spark-bench/capability_eval.py";
 const OUT_DIR = process.env.CAPABILITY_OUT_DIR || "/nas/history/capability";
@@ -46,9 +57,45 @@ const MAX_N = 2000;
 /** Conservative: the eval shares slots with live traffic on the same model. */
 const DEFAULT_CONCURRENCY = 4;
 const MAX_CONCURRENCY = 8;
-const DEFAULT_MAX_TOKENS = 16384;
+/**
+ * Output budget per item. This is the single most damaging knob to get wrong.
+ *
+ * At 16384 a Qwen3.8-Flash-Next MMLU-Pro run truncated 20 of 250 answers: the
+ * model was still reasoning when the budget ran out, so those items scored as
+ * wrong and the headline accuracy was a FLOOR rather than a measurement. Mean
+ * output was only 2,950 tokens -- it is the reasoning TAIL that overruns, so
+ * sizing from the mean is exactly the mistake. Default now ~22x the observed
+ * mean; a run that still truncates is reported as failed, never as a score.
+ */
+const DEFAULT_MAX_TOKENS = 65536;
+/**
+ * Above this share of items truncated, the run is not a measurement. Reporting
+ * it as one is how "the model got worse" gets concluded from a broken test.
+ */
+/** Any item without a usable answer is scored wrong, whatever the cause. */
+const UNUSABLE_FAIL_PCT = Math.max(
+  0,
+  parseFloat(process.env.INTELLIGENCE_UNUSABLE_FAIL_PCT || "") || 5,
+);
+const TRUNCATION_FAIL_PCT = Math.max(
+  0,
+  parseFloat(process.env.INTELLIGENCE_TRUNCATION_FAIL_PCT || "") || 2,
+);
 /** A full GPQA run with reasoning on is measured in hours, not minutes. */
 const DEFAULT_TIMEOUT_MS = 6 * 60 * 60 * 1000;
+/**
+ * Per-REQUEST timeout handed to the harness (--timeout, seconds).
+ *
+ * The harness default is 900s. With a 65536-token budget and reasoning on, 24
+ * of 250 MMLU-Pro items exceeded it and came back as errors -- which the
+ * harness scores as WRONG, dragging a real 88.9% down to a reported 80.4%.
+ * A timeout is not a wrong answer, so this must be generous enough that only a
+ * genuinely stuck request trips it.
+ */
+const DEFAULT_REQUEST_TIMEOUT_SEC = Math.max(
+  60,
+  parseInt(process.env.INTELLIGENCE_REQUEST_TIMEOUT_SEC || "", 10) || 3600,
+);
 
 /** Progress lines look like "   42/250  acc= 61.9%  ..." */
 const PROGRESS_RE = /^\s*(\d+)\s*\/\s*(\d+)\s+acc=\s*([\d.]+)%/;
@@ -85,6 +132,18 @@ export function hostEvalRunning(procDir = HOST_PROC) {
   return false;
 }
 
+/** Is that pid still alive? signal 0 tests existence without touching it. */
+function pidAlive(pid) {
+  if (!pid) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    // EPERM means it exists but is not ours -- still alive for our purposes.
+    return err && err.code === "EPERM";
+  }
+}
+
 function publicJob(job) {
   return {
     benchId: job.benchId,
@@ -104,7 +163,7 @@ function publicJob(job) {
 }
 
 export class IntelligenceBenchManager {
-  constructor(historyPath = HISTORY_PATH) {
+  constructor(historyPath = HISTORY_PATH, activePath = ACTIVE_PATH) {
     /** @type {Map<string, object>} */
     this.jobs = new Map();
     /** @type {Map<string, string>} sparkId → active benchId */
@@ -112,7 +171,105 @@ export class IntelligenceBenchManager {
     /** @type {Map<string, object[]>} */
     this.historyBySpark = new Map();
     this.historyPath = historyPath;
+    this.activePath = activePath;
     this._loadHistory();
+    this._recoverInterrupted();
+  }
+
+  _saveActive() {
+    try {
+      const out = [];
+      for (const id of this.activeBySpark.values()) {
+        const job = this.jobs.get(id);
+        if (job) out.push({ ...publicJob(job), pid: job.pid || null });
+      }
+      atomicWrite(this.activePath, JSON.stringify(out, null, 2), 0o600);
+    } catch (err) {
+      console.warn("[Intelligence] failed to save active:", err?.message || err);
+    }
+  }
+
+  /**
+   * Resolve jobs that were running when we last had visibility.
+   *
+   * If the harness actually finished, its summary is on disk and the run is
+   * salvaged rather than thrown away -- that is exactly the case that was lost
+   * before. Otherwise it is archived as failed, so it can never sit invisible.
+   */
+  _recoverInterrupted() {
+    let pending = [];
+    try {
+      if (!fs.existsSync(this.activePath)) return;
+      pending = JSON.parse(fs.readFileSync(this.activePath, "utf8")) || [];
+    } catch {
+      return;
+    }
+    for (const rec of pending) {
+      if (!rec || !rec.benchId) continue;
+      const summaryPath = path.join(OUT_DIR, `${rec.benchId}.summary.json`);
+      if (fs.existsSync(summaryPath)) {
+        try {
+          rec.summary = JSON.parse(fs.readFileSync(summaryPath, "utf8"));
+          rec.status = "completed";
+          rec.error = null;
+          rec.completedAt = rec.completedAt || Date.now();
+        } catch {
+          rec.status = "failed";
+          rec.error = "interrupted; summary present but unreadable";
+        }
+      } else {
+        rec.status = "failed";
+        rec.error = pidAlive(rec.pid)
+          ? `interrupted: still running as pid ${rec.pid} but no longer supervised — its summary can be imported with scripts/backfill-capability.mjs when it lands`
+          : "interrupted: the harness process disappeared without writing a summary";
+      }
+      const list = this.historyBySpark.get(rec.sparkId) || [];
+      if (!list.some((j) => j.benchId === rec.benchId)) {
+        this.historyBySpark.set(
+          rec.sparkId,
+          [rec, ...list].slice(0, HISTORY_LIMIT)
+        );
+      }
+    }
+    if (pending.length) {
+      this._saveHistory();
+      try {
+        atomicWrite(this.activePath, "[]", 0o600);
+      } catch {
+        /* best effort */
+      }
+    }
+  }
+
+  /**
+   * Called on every read: a job marked running whose process is gone is
+   * resolved immediately rather than lingering as a phantom "active" run.
+   */
+  _reconcile(sparkId) {
+    const id = this.activeBySpark.get(sparkId);
+    if (!id) return;
+    const job = this.jobs.get(id);
+    if (!job || job.status !== "running") return;
+    if (!job.pid || pidAlive(job.pid)) return;
+
+    const summaryPath = path.join(OUT_DIR, `${job.benchId}.summary.json`);
+    if (fs.existsSync(summaryPath)) {
+      try {
+        job.summary = JSON.parse(fs.readFileSync(summaryPath, "utf8"));
+        job.status = "completed";
+      } catch (err) {
+        job.status = "failed";
+        job.error = `summary unreadable: ${err?.message || err}`;
+      }
+    } else {
+      job.status = "failed";
+      job.error =
+        "the harness process exited without writing a summary — no result was produced";
+    }
+    job.completedAt = Date.now();
+    this.activeBySpark.delete(sparkId);
+    this._archive(job);
+    this._saveActive();
   }
 
   _loadHistory() {
@@ -154,6 +311,7 @@ export class IntelligenceBenchManager {
     );
     this.historyBySpark.set(job.sparkId, next);
     this._saveHistory();
+    this._saveActive();
   }
 
   getJob(benchId) {
@@ -167,6 +325,7 @@ export class IntelligenceBenchManager {
   }
 
   getActive(sparkId) {
+    this._reconcile(sparkId);
     const id = this.activeBySpark.get(sparkId);
     if (!id) return null;
     const job = this.jobs.get(id);
@@ -206,6 +365,7 @@ export class IntelligenceBenchManager {
       concurrency: rawConcurrency,
       maxTokens: rawMaxTokens,
       thinking = true,
+      requestTimeoutSec: rawRequestTimeout,
       endpoint: rawEndpoint,
       timeoutMs = DEFAULT_TIMEOUT_MS,
     } = opts || {};
@@ -243,7 +403,10 @@ export class IntelligenceBenchManager {
       status: "running",
       startedAt: Date.now(),
       completedAt: null,
-      config: { port, modelId, benchmark, n, seed, concurrency, maxTokens, thinking, endpoint },
+      config: {
+        port, modelId, benchmark, n, seed, concurrency, maxTokens, thinking, endpoint,
+        requestTimeoutSec: clampInt(rawRequestTimeout, DEFAULT_REQUEST_TIMEOUT_SEC, 60, 21600),
+      },
       progress: { done: 0, total: n || null, accuracyPct: null },
       summary: null,
       error: null,
@@ -252,6 +415,9 @@ export class IntelligenceBenchManager {
     };
     this.jobs.set(benchId, job);
     this.activeBySpark.set(sparkId, benchId);
+    // Persisted BEFORE any work starts, so the run exists on disk even if
+    // this process dies in the next instant.
+    this._saveActive();
 
     this._run(job, timeoutMs).catch((err) => {
       job.status = "failed";
@@ -275,6 +441,7 @@ export class IntelligenceBenchManager {
       "--seed", String(c.seed),
       "--concurrency", String(c.concurrency),
       "--max-tokens", String(c.maxTokens),
+      "--timeout", String(c.requestTimeoutSec),
       "--outdir", OUT_DIR,
       "--label", job.benchId,
     ];
@@ -296,6 +463,8 @@ export class IntelligenceBenchManager {
         return;
       }
       job._child = child;
+      job.pid = child.pid;
+      this._saveActive();
 
       const timer = setTimeout(() => {
         job.error = `Timed out after ${Math.round(timeoutMs / 60000)} min`;
@@ -313,6 +482,9 @@ export class IntelligenceBenchManager {
               total: parseInt(m[2], 10),
               accuracyPct: parseFloat(m[3]),
             };
+            // Streamed to disk so a lost run is diagnosable rather than a
+            // black hole: we at least know how far it got.
+            this._saveActive();
           }
         }
       });
@@ -351,6 +523,31 @@ export class IntelligenceBenchManager {
         try {
           const summaryPath = path.join(OUT_DIR, `${job.benchId}.summary.json`);
           job.summary = JSON.parse(fs.readFileSync(summaryPath, "utf8"));
+
+          // A run whose answers were cut off at the budget did not measure the
+          // model, it measured the budget. Refuse to report it as a score.
+          const n = job.summary.n || 0;
+          const truncated = job.summary.truncated_at_max_tokens || 0;
+          const unusable = job.summary.unparsed || 0;
+          const truncPct = n ? (truncated / n) * 100 : 0;
+          const unusablePct = n ? (unusable / n) * 100 : 0;
+          if (n && (truncPct > TRUNCATION_FAIL_PCT || unusablePct > UNUSABLE_FAIL_PCT)) {
+            // Name the actual cause: a budget problem and a timeout problem
+            // need different fixes, and guessing wrong costs another long run.
+            const cause =
+              truncPct > TRUNCATION_FAIL_PCT
+                ? `${truncated}/${n} answers were cut off at max_tokens=${job.config.maxTokens} — re-run with maxTokens >= ${Math.min(262144, job.config.maxTokens * 2)}`
+                : `${unusable}/${n} answers were unusable with only ${truncated} truncated, so they timed out or errored at --timeout=${job.config.requestTimeoutSec}s — re-run with a longer requestTimeoutSec`;
+            job.status = "failed";
+            job.error =
+              `Not a measurement: ${cause}. Unusable answers score as WRONG, so ` +
+              `accuracy ${job.summary.accuracy_pct}% is a FLOOR.`;
+            job.completedAt = Date.now();
+            this.activeBySpark.delete(job.sparkId);
+            this._archive(job);
+            resolve();
+            return;
+          }
           job.status = "completed";
           job.progress = {
             done: job.summary.n ?? job.progress.done,
@@ -391,5 +588,8 @@ export const INTELLIGENCE_DEFAULTS = {
   defaultConcurrency: DEFAULT_CONCURRENCY,
   maxConcurrency: MAX_CONCURRENCY,
   defaultMaxTokens: DEFAULT_MAX_TOKENS,
+  truncationFailPct: TRUNCATION_FAIL_PCT,
+  unusableFailPct: UNUSABLE_FAIL_PCT,
+  defaultRequestTimeoutSec: DEFAULT_REQUEST_TIMEOUT_SEC,
   historyLimit: HISTORY_LIMIT,
 };

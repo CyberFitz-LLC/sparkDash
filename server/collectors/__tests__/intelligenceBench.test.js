@@ -27,6 +27,8 @@ async function freshManager({ harness, outDir, procDir } = {}) {
   const hist = path.join(tmp, `h-${Math.random().toString(36).slice(2)}.json`);
   const out = outDir || fs.mkdtempSync(path.join(tmp, "out-"));
   process.env.INTELLIGENCE_HISTORY_PATH = hist;
+  // Isolated per case: the active file is how a run survives losing its owner.
+  process.env.INTELLIGENCE_ACTIVE_PATH = hist.replace(".json", "-active.json");
   process.env.CAPABILITY_OUT_DIR = out;
   process.env.CAPABILITY_PYTHON = "/bin/sh";
   process.env.CAPABILITY_EVAL_PATH = harness || fakeHarness("exit 0");
@@ -172,4 +174,174 @@ test("a run left 'running' by a restart is reloaded as cancelled, not pending", 
   fs.writeFileSync(hist, JSON.stringify({ s1: [{ benchId: "b1", status: "running" }] }));
   const revived = new mod.IntelligenceBenchManager(hist);
   assert.equal(revived.getHistory("s1")[0].status, "cancelled");
+});
+
+test("a run that ran out of tokens FAILS — it is not reported as a low score", async () => {
+  // 20/100 answers cut off at max_tokens. The model was still reasoning; the
+  // accuracy measures the budget, not the model. Reporting 40% here is how
+  // "the new model got worse" gets concluded from a broken test.
+  const harness = fakeHarness(`
+label=""; outdir=""
+while [ $# -gt 0 ]; do
+  case "$1" in --label) label="$2"; shift 2;; --outdir) outdir="$2"; shift 2;; *) shift;; esac
+done
+cat > "$outdir/$label.summary.json" <<EOF
+{"benchmark":"mmlu-pro","model":"m","n":100,"accuracy_pct":40.0,
+ "unparsed":21,"truncated_at_max_tokens":20}
+EOF
+exit 0`);
+  const { manager } = await freshManager({ harness });
+  manager.start({ sparkId: "s1", port: 8902, modelId: "m", n: 100, maxTokens: 16384 });
+  await settle(manager, "s1");
+
+  const job = manager.getHistory("s1")[0];
+  assert.equal(job.status, "failed");
+  assert.match(job.error, /Not a measurement/);
+  assert.match(job.error, /is a FLOOR/);
+  assert.match(job.error, /cut off at max_tokens/);
+  // It must name a concrete larger budget rather than just complaining.
+  assert.match(job.error, /maxTokens >= 32768/);
+});
+
+test("timeouts also fail the run, and are diagnosed as timeouts not budget", async () => {
+  // The distinguishing signal: many unusable answers but nothing truncated.
+  // Telling these apart matters -- the fixes differ, and guessing wrong costs
+  // another multi-hour run.
+  const harness = fakeHarness(`
+label=""; outdir=""
+while [ $# -gt 0 ]; do
+  case "$1" in --label) label="$2"; shift 2;; --outdir) outdir="$2"; shift 2;; *) shift;; esac
+done
+cat > "$outdir/$label.summary.json" <<EOF
+{"benchmark":"mmlu-pro","model":"m","n":250,"accuracy_pct":80.4,
+ "unparsed":24,"truncated_at_max_tokens":0,"errors":24}
+EOF
+exit 0`);
+  const { manager } = await freshManager({ harness });
+  manager.start({ sparkId: "s1", port: 8902, modelId: "m", n: 250 });
+  await settle(manager, "s1");
+
+  const job = manager.getHistory("s1")[0];
+  assert.equal(job.status, "failed");
+  assert.match(job.error, /timed out or errored/);
+  assert.match(job.error, /requestTimeoutSec/);
+  // Must NOT misdiagnose this as a budget problem.
+  assert.equal(/cut off at max_tokens/.test(job.error), false);
+});
+
+test("the request timeout is passed to the harness and is generous", async () => {
+  const { mod, manager } = await freshManager({ harness: fakeHarness("sleep 2; exit 0") });
+  assert.ok(mod.INTELLIGENCE_DEFAULTS.defaultRequestTimeoutSec >= 3600);
+  const job = manager.start({ sparkId: "s1", port: 8902, modelId: "m" });
+  assert.ok(job.config.requestTimeoutSec >= 3600);
+  manager.cancel(job.benchId);
+  await settle(manager, "s1");
+});
+
+test("a clean run below the truncation threshold still completes", async () => {
+  const harness = fakeHarness(`
+label=""; outdir=""
+while [ $# -gt 0 ]; do
+  case "$1" in --label) label="$2"; shift 2;; --outdir) outdir="$2"; shift 2;; *) shift;; esac
+done
+cat > "$outdir/$label.summary.json" <<EOF
+{"benchmark":"mmlu-pro","model":"m","n":250,"accuracy_pct":85.6,
+ "unparsed":2,"truncated_at_max_tokens":1}
+EOF
+exit 0`);
+  const { manager } = await freshManager({ harness });
+  manager.start({ sparkId: "s1", port: 8902, modelId: "m", n: 250 });
+  await settle(manager, "s1");
+  const job = manager.getHistory("s1")[0];
+  assert.equal(job.status, "completed");
+  assert.equal(job.summary.accuracy_pct, 85.6);
+});
+
+test("the default output budget is far above the observed reasoning tail", async () => {
+  const { mod } = await freshManager();
+  // Mean output was ~2,950 tokens but the tail overran 16,384. Sizing from the
+  // mean is the mistake; the default must have real headroom.
+  assert.ok(
+    mod.INTELLIGENCE_DEFAULTS.defaultMaxTokens >= 65536,
+    `expected a large default, got ${mod.INTELLIGENCE_DEFAULTS.defaultMaxTokens}`
+  );
+  assert.ok(mod.INTELLIGENCE_DEFAULTS.truncationFailPct <= 5);
+});
+
+/* ── durability ──────────────────────────────────────────────────────────
+   A four-hour GPQA run was lost outright: the manager stopped tracking it
+   while the harness kept working, so nothing supervised it and it left no
+   trace. History alone cannot catch that -- it is only written on completion.
+   These tests pin that a run exists on disk from the moment it starts, and
+   that it always reaches a terminal state. */
+
+test("a run is persisted the instant it starts, before any work", async () => {
+  const { manager } = await freshManager({ harness: fakeHarness("sleep 3; exit 0") });
+  const job = manager.start({ sparkId: "s1", port: 8902, modelId: "m" });
+  const active = JSON.parse(fs.readFileSync(process.env.INTELLIGENCE_ACTIVE_PATH, "utf8"));
+  assert.equal(active.length, 1);
+  assert.equal(active[0].benchId, job.benchId);
+  assert.equal(active[0].status, "running");
+  manager.cancel(job.benchId);
+  await settle(manager, "s1");
+  // Cleared once terminal, so it cannot be replayed as a phantom next boot.
+  assert.deepEqual(JSON.parse(fs.readFileSync(process.env.INTELLIGENCE_ACTIVE_PATH, "utf8")), []);
+});
+
+test("an interrupted run whose summary DID land is salvaged, not thrown away", async () => {
+  // Exactly the run that was lost: the harness finished, but nothing was
+  // watching. The result is on disk and must be recovered.
+  const { mod, out, hist } = await freshManager();
+  const benchId = "salvage-me";
+  fs.writeFileSync(
+    path.join(out, `${benchId}.summary.json`),
+    JSON.stringify({ benchmark: "gpqa", model: "m", n: 198, accuracy_pct: 83.3, unparsed: 2 })
+  );
+  fs.writeFileSync(
+    process.env.INTELLIGENCE_ACTIVE_PATH,
+    JSON.stringify([{ benchId, sparkId: "s1", status: "running", config: {}, pid: 999999 }])
+  );
+  const revived = new mod.IntelligenceBenchManager(hist);
+  const job = revived.getHistory("s1")[0];
+  assert.equal(job.status, "completed");
+  assert.equal(job.summary.accuracy_pct, 83.3);
+});
+
+test("an interrupted run with no summary is archived as failed, never invisible", async () => {
+  const { mod, hist } = await freshManager();
+  fs.writeFileSync(
+    process.env.INTELLIGENCE_ACTIVE_PATH,
+    JSON.stringify([{ benchId: "vanished", sparkId: "s1", status: "running", config: {}, pid: 999999 }])
+  );
+  const revived = new mod.IntelligenceBenchManager(hist);
+  const job = revived.getHistory("s1")[0];
+  assert.equal(job.status, "failed");
+  assert.match(job.error, /disappeared without writing a summary/);
+});
+
+test("a running job whose process died is resolved on the next read", async () => {
+  const { manager } = await freshManager({ harness: fakeHarness("sleep 30; exit 0") });
+  const job = manager.start({ sparkId: "s1", port: 8902, modelId: "m" });
+  // Simulate the orphaning: the child is gone but the close handler never ran.
+  await new Promise((r) => setTimeout(r, 120));
+  const inner = manager.jobs.get(job.benchId);
+  inner.pid = 999999; // a pid that is not alive
+  assert.equal(manager.getActive("s1"), null, "must not report a phantom active run");
+  const archived = manager.getHistory("s1")[0];
+  assert.equal(archived.status, "failed");
+  assert.match(archived.error, /exited without writing a summary/);
+  inner._child?.kill("SIGKILL");
+});
+
+test("progress is streamed to disk so a lost run is still diagnosable", async () => {
+  const harness = fakeHarness('echo "   40/198  acc= 83.1%"; sleep 3; exit 0');
+  const { manager } = await freshManager({ harness });
+  const job = manager.start({ sparkId: "s1", port: 8902, modelId: "m", n: 198 });
+  await new Promise((r) => setTimeout(r, 500));
+  const active = JSON.parse(fs.readFileSync(process.env.INTELLIGENCE_ACTIVE_PATH, "utf8"));
+  assert.equal(active[0].progress.done, 40);
+  assert.equal(active[0].progress.accuracyPct, 83.1);
+  assert.ok(active[0].pid, "the pid must be recorded so liveness is checkable");
+  manager.cancel(job.benchId);
+  await settle(manager, "s1");
 });
