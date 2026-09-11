@@ -122,6 +122,26 @@ test("a host-launched eval also blocks a new run", async () => {
   );
 });
 
+test("a command that merely MENTIONS the harness is not a running eval", async () => {
+  // `pgrep -af capability_eval.py`, or any shell running a script that greps
+  // for it, has the string in its own cmdline. Substring matching there
+  // produced a 409 that blocked two legitimate launches.
+  const procDir = fs.mkdtempSync(path.join(tmp, "proc-mention-"));
+  const mk = (pid, argv) => {
+    fs.mkdirSync(path.join(procDir, pid));
+    fs.writeFileSync(path.join(procDir, pid, "cmdline"), argv.join("\0") + "\0");
+  };
+  mk("11", ["pgrep", "-af", "capability_eval.py"]);
+  mk("12", ["/bin/bash", "-c", "curl ... && pgrep -af capability_eval.py | head"]);
+  mk("13", ["grep", "capability_eval.py", "/var/log/syslog"]);
+  const { mod } = await freshManager();
+  assert.equal(mod.hostEvalRunning(procDir), false, "mentions must not count as a run");
+
+  // A genuine invocation still does.
+  mk("14", ["python3", "/spark-bench/capability_eval.py", "--benchmark", "gpqa"]);
+  assert.equal(mod.hostEvalRunning(procDir), true);
+});
+
 test("hostEvalRunning ignores unrelated processes and unreadable dirs", async () => {
   const procDir = fs.mkdtempSync(path.join(tmp, "proc2-"));
   fs.mkdirSync(path.join(procDir, "7"));
@@ -229,9 +249,18 @@ exit 0`);
   assert.equal(/cut off at max_tokens/.test(job.error), false);
 });
 
-test("the request timeout is passed to the harness and is generous", async () => {
+test("the request timeout covers a full-budget answer at the slowest observed rate", async () => {
   const { mod, manager } = await freshManager({ harness: fakeHarness("sleep 2; exit 0") });
-  assert.ok(mod.INTELLIGENCE_DEFAULTS.defaultRequestTimeoutSec >= 3600);
+  const d = mod.INTELLIGENCE_DEFAULTS;
+  // Measured, not estimated: slowest 5% generate at 9.6 tok/s, and full-budget
+  // answers are real (a GPQA item produced all 65536 tokens). An item that
+  // needs 65536/9.6 = 6856s must not be killed -- the harness scores a timeout
+  // as a WRONG ANSWER, so an over-tight value silently understates the model.
+  const worstCaseSec = d.defaultMaxTokens / 9.6;
+  assert.ok(
+    d.defaultRequestTimeoutSec > worstCaseSec,
+    `timeout ${d.defaultRequestTimeoutSec}s must exceed the ${Math.round(worstCaseSec)}s worst case`
+  );
   const job = manager.start({ sparkId: "s1", port: 8902, modelId: "m" });
   assert.ok(job.config.requestTimeoutSec >= 3600);
   manager.cancel(job.benchId);
@@ -333,15 +362,80 @@ test("a running job whose process died is resolved on the next read", async () =
   inner._child?.kill("SIGKILL");
 });
 
-test("progress is streamed to disk so a lost run is still diagnosable", async () => {
-  const harness = fakeHarness('echo "   40/198  acc= 83.1%"; sleep 3; exit 0');
+test("the harness writes to a FILE, not a pipe, and is detached", async () => {
+  // This container runs `node --watch`; a server edit reloads the process and
+  // tears down any stdio pipes. Python block-buffers to a pipe, so the harness
+  // survived for hours and then died on EPIPE when the buffer flushed --
+  // losing a 4.5h run with no summary and no diagnosis. A file cannot break
+  // that way, and a detached child is not taken down with its parent.
+  const harness = fakeHarness('echo "   40/198  acc= 83.1%"; sleep 4; exit 0');
+  const { manager, out } = await freshManager({ harness });
+  const job = manager.start({ sparkId: "s1", port: 8902, modelId: "m", n: 198 });
+  await new Promise((r) => setTimeout(r, 600));
+
+  const logPath = path.join(out, `${job.benchId}.run.log`);
+  assert.ok(fs.existsSync(logPath), "the run log must exist for diagnosis");
+  assert.match(fs.readFileSync(logPath, "utf8"), /40\/198/);
+
+  const inner = manager.jobs.get(job.benchId);
+  assert.equal(inner._child.stdout, null, "stdout must not be a pipe");
+  assert.equal(inner._child.stderr, null, "stderr must not be a pipe");
+
+  manager.cancel(job.benchId);
+  await settle(manager, "s1");
+});
+
+test("progress reaches the active file so a lost run is still diagnosable", async () => {
+  const harness = fakeHarness('echo "   40/198  acc= 83.1%"; sleep 25; exit 0');
   const { manager } = await freshManager({ harness });
   const job = manager.start({ sparkId: "s1", port: 8902, modelId: "m", n: 198 });
-  await new Promise((r) => setTimeout(r, 500));
-  const active = JSON.parse(fs.readFileSync(process.env.INTELLIGENCE_ACTIVE_PATH, "utf8"));
+  // Progress is polled from the log rather than pushed from a pipe.
+  const deadline = Date.now() + 25000;
+  let active = [];
+  while (Date.now() < deadline) {
+    active = JSON.parse(fs.readFileSync(process.env.INTELLIGENCE_ACTIVE_PATH, "utf8"));
+    if (active[0] && active[0].progress.done === 40) break;
+    await new Promise((r) => setTimeout(r, 500));
+  }
   assert.equal(active[0].progress.done, 40);
   assert.equal(active[0].progress.accuracyPct, 83.1);
   assert.ok(active[0].pid, "the pid must be recorded so liveness is checkable");
   manager.cancel(job.benchId);
   await settle(manager, "s1");
+});
+
+/* ── ceilings ────────────────────────────────────────────────────────────
+   Four separate limits in this pipeline each silently broke a multi-hour run
+   before being found: the token budget, the per-request timeout, job tracking,
+   and then the whole-job timeout. These pin the two that remained. */
+
+test("the job timeout is far above a legitimate long run", async () => {
+  const { mod } = await freshManager();
+  // A 250-item reasoning run takes 6-10h by design; a 6h cap killed one at
+  // ~230 items and, because the harness writes only at the end, lost it all.
+  assert.ok(
+    mod.INTELLIGENCE_DEFAULTS.jobTimeoutHours >= 12,
+    `expected >=12h, got ${mod.INTELLIGENCE_DEFAULTS.jobTimeoutHours}`
+  );
+});
+
+test("maxTokens is never silently clamped down to the default", async () => {
+  const { mod, manager } = await freshManager({ harness: fakeHarness("sleep 2; exit 0") });
+  // The ceiling used to equal the default, so the guard's own advice to raise
+  // the budget was discarded without a word and the re-run failed identically.
+  assert.ok(mod.INTELLIGENCE_DEFAULTS.maxTokensCeiling > mod.INTELLIGENCE_DEFAULTS.defaultMaxTokens);
+
+  const job = manager.start({ sparkId: "s1", port: 8902, modelId: "m", maxTokens: 131072 });
+  assert.equal(job.config.maxTokens, 131072, "a larger budget must be honoured, not downgraded");
+  manager.cancel(job.benchId);
+  await settle(manager, "s1");
+});
+
+test("a budget above the ceiling is refused loudly, not quietly reduced", async () => {
+  const { mod, manager } = await freshManager();
+  const over = mod.INTELLIGENCE_DEFAULTS.maxTokensCeiling + 1;
+  assert.throws(
+    () => manager.start({ sparkId: "s1", port: 8902, modelId: "m", maxTokens: over }),
+    (e) => e.status === 400 && /exceeds the .* ceiling/.test(e.message)
+  );
 });

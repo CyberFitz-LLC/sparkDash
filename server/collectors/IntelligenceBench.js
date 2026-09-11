@@ -68,6 +68,12 @@ const MAX_CONCURRENCY = 8;
  * mean; a run that still truncates is reported as failed, never as a score.
  */
 const DEFAULT_MAX_TOKENS = 65536;
+/** Hard ceiling: the served context length. Above the default so the
+ *  guard's escalation advice is actually actionable. */
+const MAX_MAX_TOKENS = Math.max(
+  DEFAULT_MAX_TOKENS,
+  parseInt(process.env.INTELLIGENCE_MAX_TOKENS_CEILING || "", 10) || 262144,
+);
 /**
  * Above this share of items truncated, the run is not a measurement. Reporting
  * it as one is how "the model got worse" gets concluded from a broken test.
@@ -82,19 +88,43 @@ const TRUNCATION_FAIL_PCT = Math.max(
   parseFloat(process.env.INTELLIGENCE_TRUNCATION_FAIL_PCT || "") || 2,
 );
 /** A full GPQA run with reasoning on is measured in hours, not minutes. */
-const DEFAULT_TIMEOUT_MS = 6 * 60 * 60 * 1000;
+/**
+ * Whole-JOB ceiling. Distinct from the per-request timeout and previously 6h,
+ * which killed a 250-item MMLU-Pro run at ~230 items and produced NOTHING --
+ * the harness only writes its summary at the end, so a job killed near the
+ * finish loses everything.
+ *
+ * Per-item bounding is the per-request timeout's job. This exists only to stop
+ * a genuinely wedged run, so it must be far above any legitimate duration: a
+ * 250-item reasoning run with a large budget takes 6-10h by design.
+ */
+const DEFAULT_TIMEOUT_MS = Math.max(
+  60_000,
+  (parseInt(process.env.INTELLIGENCE_JOB_TIMEOUT_HOURS || "", 10) || 24) * 3600 * 1000,
+);
 /**
  * Per-REQUEST timeout handed to the harness (--timeout, seconds).
  *
- * The harness default is 900s. With a 65536-token budget and reasoning on, 24
- * of 250 MMLU-Pro items exceeded it and came back as errors -- which the
- * harness scores as WRONG, dragging a real 88.9% down to a reported 80.4%.
- * A timeout is not a wrong answer, so this must be generous enough that only a
- * genuinely stuck request trips it.
+ * Sized from MEASURED per-item timings, not estimated -- estimating is what
+ * produced two failed multi-hour runs.
+ *
+ *   harness default 900s  -> 24/250 MMLU-Pro items errored; the slowest item
+ *                            that DID finish took 829s, i.e. the tail was being
+ *                            cut exactly at the wall.
+ *   observed rate         -> median 19-24 tok/s, slowest 5% 9.6 tok/s.
+ *   observed worst item   -> GPQA generated the FULL 65536-token budget and
+ *                            took 2250s; full-budget items are real, not
+ *                            hypothetical.
+ *   worst case            -> 65536 tokens at 9.6 tok/s = 6856s (114 min).
+ *
+ * 3600s would therefore still have blocked a slow full-budget MMLU-Pro item.
+ * 10800s is ~1.6x the measured worst case; a request that trips it is genuinely
+ * stuck, not merely thinking. A timeout is scored as a WRONG ANSWER by the
+ * harness, so an over-tight value silently understates the model.
  */
 const DEFAULT_REQUEST_TIMEOUT_SEC = Math.max(
   60,
-  parseInt(process.env.INTELLIGENCE_REQUEST_TIMEOUT_SEC || "", 10) || 3600,
+  parseInt(process.env.INTELLIGENCE_REQUEST_TIMEOUT_SEC || "", 10) || 10800,
 );
 
 /** Progress lines look like "   42/250  acc= 61.9%  ..." */
@@ -124,7 +154,19 @@ export function hostEvalRunning(procDir = HOST_PROC) {
       } catch {
         continue; // process exited between readdir and read
       }
-      if (cmd.includes("capability_eval.py")) return true;
+      // Match the SHAPE of a real invocation, not the mere presence of the
+      // string. A plain substring test also matches any shell whose command
+      // line merely mentions the script -- including `pgrep -af
+      // capability_eval.py`, or an ssh session running a script that greps for
+      // it. That false positive blocked two legitimate launches with a 409
+      // claiming an eval was running when none was.
+      const argv = cmd.split("\0").filter(Boolean);
+      if (argv.length < 2) continue;
+      const isPython = /(^|\/)python[0-9.]*$/.test(argv[0]);
+      const runsHarness = argv
+        .slice(1)
+        .some((a) => a.endsWith("capability_eval.py"));
+      if (isPython && runsHarness) return true;
     }
   } catch {
     return false;
@@ -393,7 +435,19 @@ export class IntelligenceBenchManager {
     const n = rawN === 0 ? 0 : clampInt(rawN, DEFAULT_N, 1, MAX_N);
     const seed = clampInt(rawSeed, 0, 0, 2 ** 31 - 1);
     const concurrency = clampInt(rawConcurrency, DEFAULT_CONCURRENCY, 1, MAX_CONCURRENCY);
-    const maxTokens = clampInt(rawMaxTokens, DEFAULT_MAX_TOKENS, 256, 65536);
+    // Ceiling was 65536 -- the SAME as the default, so the guard's own advice
+    // ("re-run with maxTokens >= 131072") was silently clamped back down and
+    // the re-run failed identically with no indication why. A limit that
+    // silently discards what you asked for is worse than one that refuses.
+    const maxTokens = clampInt(rawMaxTokens, DEFAULT_MAX_TOKENS, 256, MAX_MAX_TOKENS);
+    if (rawMaxTokens != null && Number.isFinite(Number(rawMaxTokens)) && Number(rawMaxTokens) > MAX_MAX_TOKENS) {
+      const err = new Error(
+        `maxTokens ${rawMaxTokens} exceeds the ${MAX_MAX_TOKENS} ceiling — raise the ` +
+          `model's context or lower the request, but do not expect a silent downgrade`
+      );
+      err.status = 400;
+      throw err;
+    }
     const endpoint = rawEndpoint || `http://127.0.0.1:${port}/v1`;
 
     const benchId = randomUUID();
@@ -455,50 +509,92 @@ export class IntelligenceBenchManager {
     }
 
     await new Promise((resolve, reject) => {
+      /**
+       * Detached, with output to a FILE rather than pipes.
+       *
+       * This container runs `node --watch` (upstream default: server edits
+       * reload without an image rebuild). That is harmless for a metrics
+       * dashboard but lethal here -- a reload tears down this process and with
+       * it the child's stdio pipes. Python block-buffers to a pipe, so the
+       * harness kept running for HOURS and then died on EPIPE the moment its
+       * buffer finally flushed, losing a 4.5h run with no summary and no clue.
+       *
+       * Writing to a file and detaching means a parent reload cannot touch the
+       * run: the harness keeps going, its output survives for diagnosis, and
+       * recovery imports the summary when it lands.
+       */
+      const logPath = path.join(OUT_DIR, `${job.benchId}.run.log`);
+      let logFd;
       let child;
       try {
-        child = spawn(PYTHON, args, { stdio: ["ignore", "pipe", "pipe"] });
+        logFd = fs.openSync(logPath, "a");
+        child = spawn(PYTHON, args, {
+          stdio: ["ignore", logFd, logFd],
+          detached: true,
+        });
       } catch (err) {
+        if (logFd != null) try { fs.closeSync(logFd); } catch {}
         reject(err);
         return;
       }
+      // Do not hold the event loop open for it, and do not die with us.
+      child.unref();
       job._child = child;
+      job._logPath = logPath;
       job.pid = child.pid;
       this._saveActive();
+
+      // Progress now comes from the log file rather than a stdout pipe.
+      const readProgress = () => {
+        try {
+          const txt = fs.readFileSync(logPath, "utf8");
+          const lines = txt.split("\n");
+          for (let i = lines.length - 1; i >= 0; i--) {
+            const m = PROGRESS_RE.exec(lines[i]);
+            if (m) {
+              const done = parseInt(m[1], 10);
+              if (done !== job.progress.done) {
+                job.progress = {
+                  done,
+                  total: parseInt(m[2], 10),
+                  accuracyPct: parseFloat(m[3]),
+                };
+                this._saveActive();
+              }
+              return;
+            }
+          }
+        } catch {
+          /* the file may not exist yet */
+        }
+      };
+      const progressTimer = setInterval(readProgress, 15_000);
 
       const timer = setTimeout(() => {
         job.error = `Timed out after ${Math.round(timeoutMs / 60000)} min`;
         child.kill("SIGKILL");
       }, timeoutMs);
 
-      let tail = "";
-      child.stdout.on("data", (buf) => {
-        tail = (tail + buf.toString()).slice(-4000);
-        for (const line of buf.toString().split("\n")) {
-          const m = PROGRESS_RE.exec(line);
-          if (m) {
-            job.progress = {
-              done: parseInt(m[1], 10),
-              total: parseInt(m[2], 10),
-              accuracyPct: parseFloat(m[3]),
-            };
-            // Streamed to disk so a lost run is diagnosable rather than a
-            // black hole: we at least know how far it got.
-            this._saveActive();
-          }
+      const tailOfLog = () => {
+        try {
+          return fs.readFileSync(logPath, "utf8").slice(-4000);
+        } catch {
+          return "";
         }
-      });
-      child.stderr.on("data", (buf) => {
-        job._stderr = (job._stderr + buf.toString()).slice(-4000);
-      });
+      };
 
       child.on("error", (err) => {
         clearTimeout(timer);
+        clearInterval(progressTimer);
+        try { fs.closeSync(logFd); } catch {}
         reject(err);
       });
 
       child.on("close", (code) => {
         clearTimeout(timer);
+        clearInterval(progressTimer);
+        readProgress();
+        try { fs.closeSync(logFd); } catch {}
         job._child = null;
         if (job.status === "cancelled") {
           job.completedAt = Date.now();
@@ -510,7 +606,7 @@ export class IntelligenceBenchManager {
         if (code !== 0) {
           // The harness sys.exit()s with a human-readable reason for the common
           // failures (gated dataset, unreachable endpoint); surface it verbatim.
-          const why = (job._stderr || tail || "").trim().split("\n").slice(-3).join(" ");
+          const why = (tailOfLog() || job._stderr || "").trim().split("\n").slice(-3).join(" ");
           job.status = "failed";
           job.error = job.error || `capability_eval exited ${code}${why ? `: ${why}` : ""}`;
           job.completedAt = Date.now();
@@ -588,6 +684,8 @@ export const INTELLIGENCE_DEFAULTS = {
   defaultConcurrency: DEFAULT_CONCURRENCY,
   maxConcurrency: MAX_CONCURRENCY,
   defaultMaxTokens: DEFAULT_MAX_TOKENS,
+  maxTokensCeiling: MAX_MAX_TOKENS,
+  jobTimeoutHours: DEFAULT_TIMEOUT_MS / 3600000,
   truncationFailPct: TRUNCATION_FAIL_PCT,
   unusableFailPct: UNUSABLE_FAIL_PCT,
   defaultRequestTimeoutSec: DEFAULT_REQUEST_TIMEOUT_SEC,
