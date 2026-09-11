@@ -431,6 +431,21 @@ test("maxTokens is never silently clamped down to the default", async () => {
   await settle(manager, "s1");
 });
 
+test("an explicit requestTimeoutSec is honoured, not replaced by the default", async () => {
+  // Raising the token budget without raising the timeout guarantees the long
+  // items the budget was raised FOR will time out instead of finishing. The
+  // route dropped this field once, so the pairing must be pinned.
+  const { manager } = await freshManager({ harness: fakeHarness("sleep 2; exit 0") });
+  const job = manager.start({
+    sparkId: "s1", port: 8902, modelId: "m",
+    maxTokens: 200000, requestTimeoutSec: 21600,
+  });
+  assert.equal(job.config.maxTokens, 200000);
+  assert.equal(job.config.requestTimeoutSec, 21600);
+  manager.cancel(job.benchId);
+  await settle(manager, "s1");
+});
+
 test("a budget above the ceiling is refused loudly, not quietly reduced", async () => {
   const { mod, manager } = await freshManager();
   const over = mod.INTELLIGENCE_DEFAULTS.maxTokensCeiling + 1;

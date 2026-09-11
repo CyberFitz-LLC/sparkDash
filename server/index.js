@@ -2009,6 +2009,11 @@ app.post("/api/sparks/:id/llm/intelligence", async (req, res) => {
       seed: req.body?.seed,
       concurrency: req.body?.concurrency,
       maxTokens: req.body?.maxTokens,
+      // Forwarded explicitly: the route previously dropped this, so a caller
+      // could raise the token budget while the per-request timeout silently
+      // stayed at its default -- guaranteeing the long items it was raised for
+      // would time out instead of finishing.
+      requestTimeoutSec: req.body?.requestTimeoutSec,
       thinking: req.body?.thinking !== false,
     });
     res.status(202).json(job);

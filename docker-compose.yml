@@ -78,6 +78,10 @@ services:
       # harness pid, so a run can never vanish unsupervised. Recovered on
       # boot: its summary is imported if it landed, else archived failed.
       - INTELLIGENCE_ACTIVE_PATH=/nas/history/intelligence-active.json
+      # A 200k-token budget lets a single slow item run ~5.8h. With the tail
+      # of a 250-item set that can approach a day, and a job cap that fires
+      # mid-run produces NOTHING -- the harness only writes at the end.
+      - INTELLIGENCE_JOB_TIMEOUT_HOURS=48
       - JUDGED_QUALITY_HISTORY_PATH=/nas/history/quality-history.json
       # Judge for the quality benchmark, via the LiteLLM gateway (never
       # headroom-ua-proxy directly: that bypasses LiteLLM retry handling).
