@@ -28,10 +28,16 @@ export const CONFIG_PATH_VARS = [
   "FLEET_ENERGY_JSON_PATH",
   "FLEET_ENERGY_MONTHLY_JSON_PATH",
   "EVENTS_JSON_PATH",
+  // CyberFitz collectors (intelligence, judged quality, compare aliases)
+  "INTELLIGENCE_HISTORY_PATH",
+  "INTELLIGENCE_ACTIVE_PATH",
+  "JUDGED_QUALITY_HISTORY_PATH",
+  "QUALITY_HISTORY_PATH",
+  "MODEL_ALIASES_PATH",
 ];
 
 /** Variables that point at a directory the server writes into. */
-export const CONFIG_DIR_VARS = ["TOOL_EVAL_RESULTS_DIR"];
+export const CONFIG_DIR_VARS = ["TOOL_EVAL_RESULTS_DIR", "CAPABILITY_OUT_DIR"];
 
 /** Env entries mapping each config path variable to a file (or directory) inside `dir`. */
 export function isolatedConfigEnv(dir) {

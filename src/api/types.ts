@@ -1562,6 +1562,8 @@ export class ToolEvalApiError extends Error {
     this.errors = errors;
     this.active = active;
   }
+}
+
 // ─── cross-model comparison ───────────────────────────
 /** One normalized benchmark measurement. Speed rows are per concurrency level. */
 export interface ResultRow {
