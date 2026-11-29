@@ -111,6 +111,12 @@ export class LlmProbe {
     this._tensorfoldPrefillSeconds = null;
     this._tensorfoldPrevCached = null;
     this._tensorfoldLastPrefill = null;
+    /** Previous TensorFold `scheduler_tokens_total{mode="decode"}`. null until first /metrics sample. */
+    this._tensorfoldSchedDecode = null;
+    /** Previous `scheduler_tokens_total{mode="prefill_compute"}`. */
+    this._tensorfoldSchedPrefill = null;
+    /** Previous poll time for those scheduler counters, epoch ms. */
+    this._tensorfoldSchedAt = null;
     this.prefillActive = false;
     /** Previous prefill counters by kind; null until first labeled sample. */
     this.lastPrefillKinds = null;
@@ -397,6 +403,9 @@ export class LlmProbe {
     this._tensorfoldPrefillSeconds = null;
     this._tensorfoldPrevCached = null;
     this._tensorfoldLastPrefill = null;
+    this._tensorfoldSchedDecode = null;
+    this._tensorfoldSchedPrefill = null;
+    this._tensorfoldSchedAt = null;
     this.prefillActive = false;
     this.lastPrefillKinds = null;
     this.lastTtftSum = null;
@@ -709,7 +718,7 @@ export class LlmProbe {
           this._applyTensorFoldLive(health);
           // Newer builds report live rates in /health but cumulative totals only on Prometheus /metrics.
           const totalRaw = health?.completion_tokens_total;
-          if (totalRaw == null || !Number.isFinite(Number(totalRaw))) await this._applyTensorFoldMetrics();
+          if (totalRaw == null || !Number.isFinite(Number(totalRaw))) await this._applyTensorFoldMetrics(dtSec);
         } else {
           this._applyTensorFoldHealth(null, dtSec);
         }
@@ -1213,7 +1222,12 @@ export class LlmProbe {
     const prevIn = this.lastTokenCounts.input;
     const prevPrefillSec = this._tensorfoldPrefillSeconds;
     const prevCached = this._tensorfoldPrevCached ?? null;
-    this._applyExl3Health(health, dtSec);
+    // A keyed TensorFold /health can be just `{status: ok}`. The EXL3 path would
+    // then pin slots at 1/1 and zero tok/s every poll. Only use it when the body
+    // actually carries cumulative completion counters.
+    if (LlmProbe._tensorfoldHealthHasExl3Counters(health)) {
+      this._applyExl3Health(health, dtSec);
+    }
     // TensorFold 0.5.0 (cuda/health.py) publishes cumulative cached prompt tokens
     // alongside the EXL3-style counters; older builds omit it (stays null).
     const cached = health.cached_tokens_total == null ? NaN : Number(health.cached_tokens_total);
@@ -1253,6 +1267,9 @@ export class LlmProbe {
     if (Number.isFinite(pool) && pool > 0 && Number.isFinite(poolFree) && poolFree >= 0) {
       const used = 1 - Math.min(poolFree, pool) / pool;
       this.kvCacheUsage = Math.round(used * 10000) / 10000;
+    } else {
+      // Missing pool fields (bare /health, MLX, older CUDA): unknown, not a stale fill.
+      this.kvCacheUsage = null;
     }
     if (!Number.isFinite(prefillSec) || !Number.isFinite(prompt)) return;
     if (prevPrefillSec == null) {
@@ -1310,10 +1327,24 @@ export class LlmProbe {
   }
 
   /**
-   * TensorFold Prometheus /metrics (`tensorfold:*`): cumulative token totals (finished requests),
-   * running / waiting requests and the MTP draft acceptance rate. Best effort: a miss changes nothing.
+   * True when TensorFold /health includes the cumulative completion counters
+   * the EXL3-style rate path needs. A bare `{status: ok}` or live-only body
+   * must not go down that path.
+   * @param {unknown} health
    */
-  async _applyTensorFoldMetrics() {
+  static _tensorfoldHealthHasExl3Counters(health) {
+    if (!health || typeof health !== "object" || Array.isArray(health)) return false;
+    const completion = health.completion_tokens_total;
+    return completion != null && Number.isFinite(Number(completion));
+  }
+
+  /**
+   * TensorFold Prometheus /metrics (`tensorfold:*`): cumulative token totals (finished requests),
+   * running / waiting requests, slot count, cached prompt tokens, and live tok/s from
+   * `scheduler_tokens_total` deltas. Best effort: a miss changes nothing.
+   * @param {number} [dtSec]
+   */
+  async _applyTensorFoldMetrics(dtSec) {
     let txt;
     try {
       const res = await this._fetch(`${this.baseUrl}/metrics`);
@@ -1328,6 +1359,8 @@ export class LlmProbe {
     const prompt = m("prompt_tokens_total");
     if (Number.isFinite(gen) && gen >= 0) this.totalOutputTokens = gen;
     if (Number.isFinite(prompt) && prompt >= 0) this.totalPromptTokens = prompt;
+    const cached = m("prompt_tokens_cached_total");
+    if (Number.isFinite(cached) && cached >= 0) this.totalCachedTokens = cached;
     const running = m("requests_running");
     if (Number.isFinite(running) && running >= 0) {
       this.requestsRunning = Math.round(running);
@@ -1335,11 +1368,46 @@ export class LlmProbe {
     }
     const waiting = m("requests_waiting");
     if (Number.isFinite(waiting) && waiting >= 0) this.requestsWaiting = Math.round(waiting);
+    const lanes = m("lanes");
+    if (Number.isFinite(lanes) && lanes > 0) this.slotsTotal = Math.round(lanes);
     const drafted = m("mtp_drafted_total");
     const accepted = m("mtp_accepted_total");
     if (Number.isFinite(drafted) && drafted > 0 && Number.isFinite(accepted)) {
       this.mtpAcceptanceRate = Math.max(0, Math.min(1, accepted / drafted));
     }
+    this._applyTensorFoldSchedulerRates(txt, dtSec);
+  }
+
+  /**
+   * Live tok/s from TensorFold `scheduler_tokens_total` (tokens as the work happens).
+   * Finished-request totals only jump when a request ends, so they are a poor live gauge.
+   * The first sample seeds the baseline; a counter reset re-seeds instead of going negative.
+   * @param {string} txt
+   * @param {number} [dtSec]
+   */
+  _applyTensorFoldSchedulerRates(txt, dtSec) {
+    const decode = this._getPromMetricLabeled(txt, "tensorfold:scheduler_tokens_total", "mode", "decode");
+    const prefill = this._getPromMetricLabeled(txt, "tensorfold:scheduler_tokens_total", "mode", "prefill_compute");
+    const now = Date.now();
+    const prevAt = this._tensorfoldSchedAt;
+    let dt = Number.isFinite(dtSec) && dtSec > 0 ? dtSec : NaN;
+    if (!Number.isFinite(dt) && prevAt != null) dt = (now - prevAt) / 1000;
+    const windowOk = Number.isFinite(dt) && dt > 0 && dt < 10;
+    if (Number.isFinite(decode)) {
+      const prev = this._tensorfoldSchedDecode;
+      if (prev != null && windowOk && decode >= prev) {
+        this.generationTps = Math.max(0, Math.round(((decode - prev) / dt) * 100) / 100);
+      }
+      this._tensorfoldSchedDecode = decode;
+    }
+    if (Number.isFinite(prefill)) {
+      const prev = this._tensorfoldSchedPrefill;
+      if (prev != null && windowOk && prefill >= prev) {
+        this.prefillTps = Math.max(0, Math.round(((prefill - prev) / dt) * 100) / 100);
+      }
+      this._tensorfoldSchedPrefill = prefill;
+    }
+    this._tensorfoldSchedAt = now;
   }
 
   /**
