@@ -516,8 +516,19 @@ export function startShowcase(
 }
 
 /** Active session + finished history summaries. */
-export function listShowcase(id: string): Promise<ShowcaseListResponse> {
-  return apiFetch(`/api/sparks/${id}/llm/showcase`);
+export function listShowcase(
+  id: string,
+  opts?: { offset?: number; limit?: number }
+): Promise<ShowcaseListResponse> {
+  const params = new URLSearchParams();
+  if (opts?.offset != null && Number.isFinite(opts.offset) && opts.offset > 0) {
+    params.set("offset", String(Math.trunc(opts.offset)));
+  }
+  if (opts?.limit != null && Number.isFinite(opts.limit) && opts.limit > 0) {
+    params.set("limit", String(Math.trunc(opts.limit)));
+  }
+  const q = params.toString();
+  return apiFetch(`/api/sparks/${id}/llm/showcase${q ? `?${q}` : ""}`);
 }
 
 export function getShowcase(

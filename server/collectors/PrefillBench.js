@@ -51,7 +51,10 @@ export const DEFAULT_CONTEXT_SIZES = PREFILL_DEFAULT_CONTEXT_SIZES;
 
 const WARMUP_TARGET_TOKENS = 512;
 const GEN_MAX_TOKENS = 8;
-const HISTORY_LIMIT = 10;
+const HISTORY_LIMIT = Math.max(
+  1,
+  parseInt(process.env.PREFILL_BENCH_HISTORY_LIMIT || "", 10) || 200,
+);
 /** The overhead correction never removes more than this share of the measured TTFT. */
 export const MAX_OVERHEAD_CORRECTION = 0.5;
 /** Above this overhead share of TTFT the corrected rate is mostly calibration, so the row is flagged. */
@@ -426,8 +429,19 @@ export class PrefillBenchManager {
     return job ? publicJob(job) : null;
   }
 
-  getHistory(sparkId) {
-    return this.historyBySpark.get(sparkId) || [];
+  getHistory(sparkId, opts = {}) {
+    const all = this.historyBySpark.get(sparkId) || [];
+    const { offset, limit } = opts;
+    if (offset == null && limit == null) return all;
+    const start = Number.isInteger(offset) && offset > 0 ? offset : 0;
+    const end =
+      Number.isInteger(limit) && limit > 0 ? start + limit : all.length;
+    return all.slice(start, end);
+  }
+
+  /** Total runs held for a Spark, for pagination controls. */
+  getHistoryCount(sparkId) {
+    return (this.historyBySpark.get(sparkId) || []).length;
   }
 
   getLast(sparkId, port = null) {
@@ -896,6 +910,7 @@ export class PrefillBenchManager {
 export const prefillBenchManager = new PrefillBenchManager();
 
 export const PREFILL_BENCH_DEFAULTS = {
+  historyLimit: HISTORY_LIMIT,
   allowedContextSizes: [...ALLOWED_CONTEXT_SIZES],
   defaultContextSizes: [...DEFAULT_CONTEXT_SIZES],
   minContextSize: PREFILL_MIN_CONTEXT_SIZE,

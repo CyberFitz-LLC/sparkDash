@@ -2414,6 +2414,8 @@ export interface ShowcaseHistorySummary {
 export interface ShowcaseListResponse {
   active: { sessionId: string; status: string } | null;
   history: ShowcaseHistorySummary[];
+  /** Total retained runs server-side, before offset/limit. Absent on older servers. */
+  historyTotal?: number;
 }
 
 export interface ShowcaseStartResponse {

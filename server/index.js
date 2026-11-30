@@ -1674,11 +1674,35 @@ app.post("/api/sparks/:id/llm/bench", async (req, res) => {
   }
 });
 
+/**
+ * Both absent means "whole list", which is what clients written before
+ * pagination existed expect. limit is capped so a stray ?limit=1000000 cannot
+ * make the server serialise an unbounded response.
+ */
+function parseHistoryPaging(query) {
+  const num = (v) => {
+    if (v == null || v === "") return null;
+    const n = parseInt(String(v), 10);
+    return Number.isFinite(n) ? n : null;
+  };
+  const offset = num(query?.offset);
+  const limit = num(query?.limit);
+  return {
+    offset: offset != null && offset > 0 ? offset : null,
+    limit: limit != null && limit > 0 ? Math.min(limit, 200) : null,
+  };
+}
+
 app.get("/api/sparks/:id/llm/bench", (req, res) => {
   const spark = registry.getSpark(req.params.id);
   if (!spark) return res.status(404).json({ error: "Spark not found" });
   const active = decodeBenchManager.getActive(spark.id);
-  const history = decodeBenchManager.getHistory(spark.id);
+  const { offset: histOffset, limit: histLimit } = parseHistoryPaging(req.query);
+  const history = decodeBenchManager.getHistory(spark.id, {
+    offset: histOffset,
+    limit: histLimit,
+  });
+  const historyTotal = decodeBenchManager.getHistoryCount(spark.id);
   const portRaw = req.query.port;
   const port =
     portRaw != null && portRaw !== ""
@@ -1692,6 +1716,7 @@ app.get("/api/sparks/:id/llm/bench", (req, res) => {
     active,
     last,
     history,
+    historyTotal,
     defaults: DECODE_BENCH_DEFAULTS,
   });
 });
@@ -1818,7 +1843,12 @@ app.get("/api/sparks/:id/llm/prefill-bench", (req, res) => {
   const spark = registry.getSpark(req.params.id);
   if (!spark) return res.status(404).json({ error: "Spark not found" });
   const active = prefillBenchManager.getActive(spark.id);
-  const history = prefillBenchManager.getHistory(spark.id);
+  const { offset: histOffset, limit: histLimit } = parseHistoryPaging(req.query);
+  const history = prefillBenchManager.getHistory(spark.id, {
+    offset: histOffset,
+    limit: histLimit,
+  });
+  const historyTotal = prefillBenchManager.getHistoryCount(spark.id);
   const portRaw = req.query.port;
   const port =
     portRaw != null && portRaw !== ""
@@ -1832,6 +1862,7 @@ app.get("/api/sparks/:id/llm/prefill-bench", (req, res) => {
     active,
     last,
     history,
+    historyTotal,
     defaults: PREFILL_BENCH_DEFAULTS,
   });
 });
@@ -2291,9 +2322,11 @@ app.get("/api/sparks/:id/llm/showcase", (req, res) => {
     return res.status(403).json({ error: "LLM monitoring is disabled for this Spark" });
   }
 
+  const paging = parseHistoryPaging(req.query);
   res.json({
     active: showcaseManager.getActive(spark.id),
-    history: showcaseManager.getHistory(spark.id),
+    history: showcaseManager.getHistory(spark.id, paging),
+    historyTotal: showcaseManager.getHistoryCount(spark.id),
   });
 });
 
