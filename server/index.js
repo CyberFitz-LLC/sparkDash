@@ -57,6 +57,8 @@ import {
   normalizeQualityOptions,
 } from "./collectors/QualityBench.js";
 import { showcaseManager } from "./collectors/ShowcaseManager.js";
+import { aggregateResults, facets } from "./results/aggregate.js";
+import { resolveServedModelId } from "./results/modelIdentity.js";
 import { InferenceActivityStore } from "./collectors/InferenceActivity.js";
 import { llmProbeHost } from "./collectors/llmHost.js";
 import { onceClose, resolveLlmHttpTarget } from "./collectors/llmTunnel.js";
@@ -641,6 +643,40 @@ registerAlertRoutes(app, alertsRuntime);
 app.get("/api/sparks", (_req, res) => {
   res.json({ sparks: registry.publicSparks });
 });
+
+
+app.get("/api/results", (req, res) => {
+  const sparkIdFilter = req.query.sparkId ? String(req.query.sparkId) : null;
+  const sparks = registry.publicSparks.filter(
+    (s) => !sparkIdFilter || s.id === sparkIdFilter
+  );
+
+  const stores = { decode: [], prefill: [], showcase: [], intelligence: [], quality: [] };
+  for (const s of sparks) {
+    stores.decode.push(...decodeBenchManager.getHistory(s.id));
+    stores.prefill.push(...prefillBenchManager.getHistory(s.id));
+    stores.showcase.push(...showcaseManager.getHistory(s.id));
+  }
+
+  const sinceRaw = req.query.since;
+  const since =
+    sinceRaw != null && sinceRaw !== "" ? parseInt(String(sinceRaw), 10) : undefined;
+
+  const all = aggregateResults(stores, {
+    kind: req.query.kind ? String(req.query.kind) : undefined,
+    modelId: req.query.modelId ? String(req.query.modelId) : undefined,
+    sparkId: sparkIdFilter || undefined,
+    since: Number.isFinite(since) ? since : undefined,
+  });
+
+  const available = facets(all);
+  const { offset, limit } = parseHistoryPaging(req.query);
+  const start = offset ?? 0;
+  const rows = limit != null ? all.slice(start, start + limit) : all.slice(start);
+
+  res.json({ rows, total: all.length, facets: available });
+});
+
 
 // Ephemeral connectivity test — does not persist or start a monitor
 app.post("/api/sparks/test", async (req, res) => {
@@ -2253,7 +2289,7 @@ app.post("/api/sparks/:id/llm/quality-bench/:benchId/resume", async (req, res) =
  * Returns 202 { sessionId }; poll GET for deltas; DELETE :sessionId to cancel.
  * Finished runs are archived; GET collection lists history; DELETE collection clears it.
  */
-app.post("/api/sparks/:id/llm/showcase", (req, res) => {
+app.post("/api/sparks/:id/llm/showcase", async (req, res) => {
   const spark = registry.getSpark(req.params.id);
   if (!spark) return res.status(404).json({ error: "Spark not found" });
   if (spark.workerNode) {
@@ -2290,6 +2326,7 @@ app.post("/api/sparks/:id/llm/showcase", (req, res) => {
       llmList[0];
     modelId = llm?.modelId || null;
   }
+  modelId = (await resolveServedModelId(port)) || modelId;
 
   try {
     const result = showcaseManager.start({

@@ -3,6 +3,7 @@
     "overview": "总览",
     "tokens": "Token 总量",
     "cost": "成本对比",
+    "compare": "对比模型",
     "energy": "集群能耗",
     "temps": "温度",
     "activity": "活动",

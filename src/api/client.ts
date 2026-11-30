@@ -36,6 +36,7 @@ import type {
   OccupancyHelperInput,
   Settings,
   ShowcaseListResponse,
+  ResultsResponse,
   ShowcaseSessionState,
   ShowcaseStartRequest,
   ShowcaseStartResponse,
@@ -1206,4 +1207,25 @@ export function fetchAtticInstallFlags(id: string): Promise<{ passwordAllowed: b
 
 export function fetchAtticInstallStatus(id: string): Promise<{ installed: boolean | null }> {
   return apiFetch(`/api/sparks/${encodeURIComponent(id)}/attic/status`);
+}
+
+export function listResults(opts?: {
+  kind?: string;
+  modelId?: string;
+  sparkId?: string;
+  since?: number;
+  offset?: number;
+  limit?: number;
+}): Promise<ResultsResponse> {
+  const params = new URLSearchParams();
+  for (const key of ["kind", "modelId", "sparkId"] as const) {
+    const v = opts?.[key];
+    if (v) params.set(key, String(v));
+  }
+  for (const key of ["since", "offset", "limit"] as const) {
+    const v = opts?.[key];
+    if (v != null && Number.isFinite(v)) params.set(key, String(Math.trunc(v)));
+  }
+  const q = params.toString();
+  return apiFetch(`/api/results${q ? `?${q}` : ""}`);
 }
