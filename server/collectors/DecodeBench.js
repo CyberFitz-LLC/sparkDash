@@ -67,7 +67,10 @@ const MAX_MAX_TOKENS = 2048;
 const WARMUP_MAX_TOKENS = 32;
 const PER_REQUEST_TIMEOUT_MS = 360_000;
 const WAVE_TIMEOUT_MS = 360_000;
-const HISTORY_LIMIT = 10;
+const HISTORY_LIMIT = Math.max(
+  1,
+  parseInt(process.env.BENCH_HISTORY_LIMIT || "", 10) || 200,
+);
 /** Hardware sample cadence while a concurrency wave runs (debug timeline). */
 const HARDWARE_SAMPLE_MS = 1_000;
 /** Cap samples per wave so history stays bounded (~2 min). */
@@ -724,8 +727,19 @@ export class DecodeBenchManager {
     return Number.isFinite(job.progress.liveTps) ? Math.max(0, job.progress.liveTps) : 0;
   }
 
-  getHistory(sparkId) {
-    return this.historyBySpark.get(sparkId) || [];
+  getHistory(sparkId, opts = {}) {
+    const all = this.historyBySpark.get(sparkId) || [];
+    const { offset, limit } = opts;
+    if (offset == null && limit == null) return all;
+    const start = Number.isInteger(offset) && offset > 0 ? offset : 0;
+    const end =
+      Number.isInteger(limit) && limit > 0 ? start + limit : all.length;
+    return all.slice(start, end);
+  }
+
+  /** Total runs held for a Spark, for pagination controls. */
+  getHistoryCount(sparkId) {
+    return (this.historyBySpark.get(sparkId) || []).length;
   }
 
   /**
@@ -1277,6 +1291,7 @@ function publicJob(job) {
 export const decodeBenchManager = new DecodeBenchManager();
 
 export const DECODE_BENCH_DEFAULTS = {
+  historyLimit: HISTORY_LIMIT,
   allowedConcurrencies: [...ALLOWED_CONCURRENCIES].sort((a, b) => a - b),
   defaultMaxTokens: DEFAULT_MAX_TOKENS,
   minMaxTokens: MIN_MAX_TOKENS,

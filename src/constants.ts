@@ -10,6 +10,8 @@ export const STORAGE_ID = "__storage__";
 export const SHOWCASE_ID = "__showcase__";
 /** Cost compare page: fleet token usage priced as a hosted API model. */
 export const COST_ID = "__cost__";
+/** All-results comparison (speed / quality / intelligence), beside Quality compare. */
+export const COMPARE_ID = "__compare__";
 /** Kiosk wall display: rendered outside the dashboard shell (useAppRoute), so the app never navigates to it in place. */
 export const KIOSK_ID = "__kiosk__";
 /** Opt-in API Keys page (Settings → API Keys); only reachable while that setting is on. */
@@ -28,6 +30,7 @@ const FIXED_PATHS: Record<string, string> = {
   [STORAGE_ID]: "/storage",
   [SHOWCASE_ID]: "/showcase",
   [COST_ID]: "/cost",
+  [COMPARE_ID]: "/compare",
   [KIOSK_ID]: "/kiosk",
   [API_KEYS_ID]: "/api-keys",
   [TRAINING_ID]: "/training",

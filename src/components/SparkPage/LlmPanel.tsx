@@ -158,6 +158,7 @@ function LlmLaunchers({
             ["decode", t("llm.decode"), t("llm.decodeHelp", { hint: localHint })],
             ["prefill", t("llm.prefill"), t("llm.prefillBenchHelp", { hint: localHint })],
             ["quality", t("llm.quality"), t("llm.qualityHelp")],
+            ["intelligence", t("llm.intelligence"), t("llm.intelligenceHelp")],
             ["tool-eval", t("llm.toolEval"), t("llm.toolEvalHelp")],
           ] as const
         ).map(([type, label, title]) => (

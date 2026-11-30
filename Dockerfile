@@ -47,6 +47,8 @@ FROM ${NODE_IMAGE}
 # SSH client + sshpass for remote Sparks; util-linux provides nsenter for host GPU/net
 RUN apt-get update && apt-get install -y --no-install-recommends \
     openssh-client sshpass procps util-linux iproute2 \
+    python3 python3-pandas python3-pip \
+    && pip3 install --no-cache-dir --break-system-packages pyarrow \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app

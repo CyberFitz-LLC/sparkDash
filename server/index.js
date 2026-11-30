@@ -57,6 +57,16 @@ import {
   normalizeQualityOptions,
 } from "./collectors/QualityBench.js";
 import { showcaseManager } from "./collectors/ShowcaseManager.js";
+import { aggregateResults, facets } from "./results/aggregate.js";
+import { resolveServedModelId } from "./results/modelIdentity.js";
+import {
+  intelligenceBenchManager,
+  INTELLIGENCE_DEFAULTS,
+} from "./collectors/IntelligenceBench.js";
+import {
+  judgedQualityBenchManager,
+  JUDGED_QUALITY_DEFAULTS,
+} from "./collectors/JudgedQualityBench.js";
 import { InferenceActivityStore } from "./collectors/InferenceActivity.js";
 import { llmProbeHost } from "./collectors/llmHost.js";
 import { onceClose, resolveLlmHttpTarget } from "./collectors/llmTunnel.js";
@@ -640,6 +650,41 @@ registerAlertRoutes(app, alertsRuntime);
 // Never return SSH passwords in any response
 app.get("/api/sparks", (_req, res) => {
   res.json({ sparks: registry.publicSparks });
+});
+
+
+app.get("/api/results", (req, res) => {
+  const sparkIdFilter = req.query.sparkId ? String(req.query.sparkId) : null;
+  const sparks = registry.publicSparks.filter(
+    (s) => !sparkIdFilter || s.id === sparkIdFilter
+  );
+
+  const stores = { decode: [], prefill: [], showcase: [], intelligence: [], quality: [] };
+  for (const s of sparks) {
+    stores.decode.push(...decodeBenchManager.getHistory(s.id));
+    stores.prefill.push(...prefillBenchManager.getHistory(s.id));
+    stores.showcase.push(...showcaseManager.getHistory(s.id));
+    stores.intelligence.push(...intelligenceBenchManager.getHistory(s.id));
+    stores.quality.push(...judgedQualityBenchManager.getHistory(s.id));
+  }
+
+  const sinceRaw = req.query.since;
+  const since =
+    sinceRaw != null && sinceRaw !== "" ? parseInt(String(sinceRaw), 10) : undefined;
+
+  const all = aggregateResults(stores, {
+    kind: req.query.kind ? String(req.query.kind) : undefined,
+    modelId: req.query.modelId ? String(req.query.modelId) : undefined,
+    sparkId: sparkIdFilter || undefined,
+    since: Number.isFinite(since) ? since : undefined,
+  });
+
+  const available = facets(all);
+  const { offset, limit } = parseHistoryPaging(req.query);
+  const start = offset ?? 0;
+  const rows = limit != null ? all.slice(start, start + limit) : all.slice(start);
+
+  res.json({ rows, total: all.length, facets: available });
 });
 
 // Ephemeral connectivity test — does not persist or start a monitor
@@ -1674,11 +1719,38 @@ app.post("/api/sparks/:id/llm/bench", async (req, res) => {
   }
 });
 
+
+/**
+ * Pagination for benchmark history, from ?offset= and ?limit=.
+ *
+ * Both absent means "whole list", which is what clients written before
+ * pagination existed expect. limit is capped so a stray ?limit=1000000 cannot
+ * make the server serialise an unbounded response.
+ */
+function parseHistoryPaging(query) {
+  const num = (v) => {
+    if (v == null || v === "") return null;
+    const n = parseInt(String(v), 10);
+    return Number.isFinite(n) ? n : null;
+  };
+  const offset = num(query?.offset);
+  const limit = num(query?.limit);
+  return {
+    offset: offset != null && offset > 0 ? offset : null,
+    limit: limit != null && limit > 0 ? Math.min(limit, 200) : null,
+  };
+}
+
 app.get("/api/sparks/:id/llm/bench", (req, res) => {
   const spark = registry.getSpark(req.params.id);
   if (!spark) return res.status(404).json({ error: "Spark not found" });
   const active = decodeBenchManager.getActive(spark.id);
-  const history = decodeBenchManager.getHistory(spark.id);
+  const { offset: histOffset, limit: histLimit } = parseHistoryPaging(req.query);
+  const history = decodeBenchManager.getHistory(spark.id, {
+    offset: histOffset,
+    limit: histLimit,
+  });
+  const historyTotal = decodeBenchManager.getHistoryCount(spark.id);
   const portRaw = req.query.port;
   const port =
     portRaw != null && portRaw !== ""
@@ -1692,6 +1764,7 @@ app.get("/api/sparks/:id/llm/bench", (req, res) => {
     active,
     last,
     history,
+    historyTotal,
     defaults: DECODE_BENCH_DEFAULTS,
   });
 });
@@ -1818,7 +1891,12 @@ app.get("/api/sparks/:id/llm/prefill-bench", (req, res) => {
   const spark = registry.getSpark(req.params.id);
   if (!spark) return res.status(404).json({ error: "Spark not found" });
   const active = prefillBenchManager.getActive(spark.id);
-  const history = prefillBenchManager.getHistory(spark.id);
+  const { offset: histOffset, limit: histLimit } = parseHistoryPaging(req.query);
+  const history = prefillBenchManager.getHistory(spark.id, {
+    offset: histOffset,
+    limit: histLimit,
+  });
+  const historyTotal = prefillBenchManager.getHistoryCount(spark.id);
   const portRaw = req.query.port;
   const port =
     portRaw != null && portRaw !== ""
@@ -1832,6 +1910,7 @@ app.get("/api/sparks/:id/llm/prefill-bench", (req, res) => {
     active,
     last,
     history,
+    historyTotal,
     defaults: PREFILL_BENCH_DEFAULTS,
   });
 });
@@ -2222,7 +2301,7 @@ app.post("/api/sparks/:id/llm/quality-bench/:benchId/resume", async (req, res) =
  * Returns 202 { sessionId }; poll GET for deltas; DELETE :sessionId to cancel.
  * Finished runs are archived; GET collection lists history; DELETE collection clears it.
  */
-app.post("/api/sparks/:id/llm/showcase", (req, res) => {
+app.post("/api/sparks/:id/llm/showcase", async (req, res) => {
   const spark = registry.getSpark(req.params.id);
   if (!spark) return res.status(404).json({ error: "Spark not found" });
   if (spark.workerNode) {
@@ -2259,6 +2338,7 @@ app.post("/api/sparks/:id/llm/showcase", (req, res) => {
       llmList[0];
     modelId = llm?.modelId || null;
   }
+  modelId = (await resolveServedModelId(port)) || modelId;
 
   try {
     const result = showcaseManager.start({
@@ -2291,13 +2371,150 @@ app.get("/api/sparks/:id/llm/showcase", (req, res) => {
     return res.status(403).json({ error: "LLM monitoring is disabled for this Spark" });
   }
 
+  const paging = parseHistoryPaging(req.query);
   res.json({
     active: showcaseManager.getActive(spark.id),
-    history: showcaseManager.getHistory(spark.id),
+    history: showcaseManager.getHistory(spark.id, paging),
+    historyTotal: showcaseManager.getHistoryCount(spark.id),
   });
 });
 
 /** Clear finished showcase history for a Spark. Does not cancel a running session. */
+
+app.post("/api/sparks/:id/llm/intelligence", async (req, res) => {
+  const spark = registry.getSpark(req.params.id);
+  if (!spark) return res.status(404).json({ error: "Spark not found" });
+  if (spark.workerNode) {
+    return res.status(403).json({ error: "Worker nodes do not expose a local LLM API" });
+  }
+  if (spark.llmMonitoring === false) {
+    return res.status(403).json({ error: "LLM monitoring is disabled for this Spark" });
+  }
+  try {
+    const served = await resolveServedModelId(req.body?.port);
+    const job = intelligenceBenchManager.start({
+      sparkId: spark.id,
+      port: req.body?.port,
+      modelId: served || req.body?.modelId,
+      benchmark: req.body?.benchmark,
+      n: req.body?.n,
+      seed: req.body?.seed,
+      concurrency: req.body?.concurrency,
+      maxTokens: req.body?.maxTokens,
+      requestTimeoutSec: req.body?.requestTimeoutSec,
+      thinking: req.body?.thinking !== false,
+    });
+    res.status(202).json(job);
+  } catch (err) {
+    res.status(err.status || 500).json({ error: err.message });
+  }
+});
+
+app.get("/api/sparks/:id/llm/intelligence", (req, res) => {
+  const spark = registry.getSpark(req.params.id);
+  if (!spark) return res.status(404).json({ error: "Spark not found" });
+  const { offset, limit } = parseHistoryPaging(req.query);
+  res.json({
+    active: intelligenceBenchManager.getActive(spark.id),
+    history: intelligenceBenchManager.getHistory(spark.id, { offset, limit }),
+    historyTotal: intelligenceBenchManager.getHistoryCount(spark.id),
+    defaults: INTELLIGENCE_DEFAULTS,
+  });
+});
+
+app.get("/api/sparks/:id/llm/intelligence/:benchId", (req, res) => {
+  const spark = registry.getSpark(req.params.id);
+  if (!spark) return res.status(404).json({ error: "Spark not found" });
+  const job = intelligenceBenchManager.getJob(req.params.benchId);
+  if (!job) return res.status(404).json({ error: "Run not found" });
+  res.json(job);
+});
+
+app.delete("/api/sparks/:id/llm/intelligence/:benchId", (req, res) => {
+  const spark = registry.getSpark(req.params.id);
+  if (!spark) return res.status(404).json({ error: "Spark not found" });
+  const job = intelligenceBenchManager.cancel(req.params.benchId);
+  if (!job) return res.status(404).json({ error: "No running run with that id" });
+  res.json(job);
+});
+
+app.delete("/api/sparks/:id/llm/intelligence", (req, res) => {
+  const spark = registry.getSpark(req.params.id);
+  if (!spark) return res.status(404).json({ error: "Spark not found" });
+  if (intelligenceBenchManager.getActive(spark.id)) {
+    return res.status(409).json({ error: "Cannot clear history while a run is in progress" });
+  }
+  intelligenceBenchManager.clearHistory(spark.id);
+  res.json({ success: true });
+});
+
+
+app.post("/api/sparks/:id/llm/judged-quality", async (req, res) => {
+  const spark = registry.getSpark(req.params.id);
+  if (!spark) return res.status(404).json({ error: "Spark not found" });
+  if (spark.workerNode) {
+    return res.status(403).json({ error: "Worker nodes do not expose a local LLM API" });
+  }
+  if (spark.llmMonitoring === false) {
+    return res.status(403).json({ error: "LLM monitoring is disabled for this Spark" });
+  }
+  try {
+    const port = req.body?.port;
+    const served = await resolveServedModelId(port);
+    const job = judgedQualityBenchManager.start({
+      sparkId: spark.id,
+      port,
+      modelId: served || req.body?.modelId,
+      judgeModel: req.body?.judgeModel,
+      maxTokens: req.body?.maxTokens,
+      temperature: req.body?.temperature,
+      thinking: req.body?.thinking === true,
+      apiKey: resolveLlmApiKey(spark, port),
+    });
+    res.status(202).json(job);
+  } catch (err) {
+    res.status(err.status || 500).json({ error: err.message });
+  }
+});
+
+app.get("/api/sparks/:id/llm/judged-quality", (req, res) => {
+  const spark = registry.getSpark(req.params.id);
+  if (!spark) return res.status(404).json({ error: "Spark not found" });
+  const { offset, limit } = parseHistoryPaging(req.query);
+  res.json({
+    active: judgedQualityBenchManager.getActive(spark.id),
+    history: judgedQualityBenchManager.getHistory(spark.id, { offset, limit }),
+    historyTotal: judgedQualityBenchManager.getHistoryCount(spark.id),
+    defaults: JUDGED_QUALITY_DEFAULTS,
+  });
+});
+
+app.get("/api/sparks/:id/llm/judged-quality/:benchId", (req, res) => {
+  const spark = registry.getSpark(req.params.id);
+  if (!spark) return res.status(404).json({ error: "Spark not found" });
+  const job = judgedQualityBenchManager.getJob(req.params.benchId);
+  if (!job) return res.status(404).json({ error: "Run not found" });
+  res.json(job);
+});
+
+app.delete("/api/sparks/:id/llm/judged-quality/:benchId", (req, res) => {
+  const spark = registry.getSpark(req.params.id);
+  if (!spark) return res.status(404).json({ error: "Spark not found" });
+  const job = judgedQualityBenchManager.cancel(req.params.benchId);
+  if (!job) return res.status(404).json({ error: "No running run with that id" });
+  res.json(job);
+});
+
+app.delete("/api/sparks/:id/llm/judged-quality", (req, res) => {
+  const spark = registry.getSpark(req.params.id);
+  if (!spark) return res.status(404).json({ error: "Spark not found" });
+  if (judgedQualityBenchManager.getActive(spark.id)) {
+    return res.status(409).json({ error: "Cannot clear history while a run is in progress" });
+  }
+  judgedQualityBenchManager.clearHistory(spark.id);
+  res.json({ success: true });
+});
+
 app.delete("/api/sparks/:id/llm/showcase", (req, res) => {
   const spark = registry.getSpark(req.params.id);
   if (!spark) return res.status(404).json({ error: "Spark not found" });

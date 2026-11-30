@@ -2414,6 +2414,8 @@ export interface ShowcaseHistorySummary {
 export interface ShowcaseListResponse {
   active: { sessionId: string; status: string } | null;
   history: ShowcaseHistorySummary[];
+  /** Total retained runs server-side, before offset/limit. Absent on older servers. */
+  historyTotal?: number;
 }
 
 export interface ShowcaseStartResponse {
@@ -3240,4 +3242,154 @@ export interface DockerBuilderPruneResult {
   olderThanDays: number;
   adapter: "buildx" | "daemon" | null;
   reclaimedBytes: number | null;
+}
+
+export interface ResultRow {
+  resultId: string;
+  runId: string;
+  kind: "decode" | "prefill" | "showcase" | "intelligence" | "quality";
+  sparkId: string;
+  /** Recorded on the run itself, never a live probe. Canonical after aliasing. */
+  modelId: string | null;
+  /** Present only when an alias was applied; the id as originally recorded. */
+  rawModelId?: string;
+  port: number | null;
+  startedAt: number | null;
+  completedAt: number | null;
+  status: string;
+  error: string | null;
+  params: {
+    concurrency?: number;
+    contextSize?: number;
+    promptTokens?: number;
+    maxTokens?: number;
+    promptType?: string;
+    temperature?: number;
+    thinking?: boolean;
+    benchmark?: string;
+    n?: number;
+    seed?: number;
+    promptSetVersion?: string;
+    rubricVersion?: string;
+    judgeModel?: string;
+  };
+  metrics: {
+    decodeTps?: number;
+    medianDecodeTps?: number;
+    maxDecodeTps?: number;
+    aggregateDecodeTps?: number;
+    prefillTps?: number;
+    ttftMs?: number;
+    streams?: number;
+    streamsOk?: number;
+    streamsFailed?: number;
+    totalDecodeTokens?: number;
+    totalTokens?: number;
+    serverGenerationTps?: number;
+    completionTokens?: number;
+    accuracyPct?: number;
+    randomBaselinePct?: number;
+    unparsed?: number;
+    truncated?: number;
+    meanCompletionTokens?: number;
+    wallMinutes?: number;
+    qualityScore?: number;
+    promptsScored?: number;
+    promptsFailed?: number;
+  };
+  /** Intelligence only: accuracy is a floor, not a measurement. */
+  unreliable?: boolean;
+  byCategory?: Record<string, { correct: number; n: number; pct: number }> | null;
+  dimensions?: Record<string, number> | null;
+}
+
+export interface ResultFacets {
+  models: string[];
+  kinds: string[];
+  ports: number[];
+  concurrencies: number[];
+  contextSizes: number[];
+  promptTypes: string[];
+  benchmarks: string[];
+}
+
+export interface ResultsResponse {
+  rows: ResultRow[];
+  total: number;
+  facets: ResultFacets;
+}
+
+// ─── intelligence benchmark (MMLU-Pro / GPQA) ─────────
+export interface IntelligenceSummary {
+  benchmark: string;
+  model: string;
+  thinking: boolean;
+  n: number;
+  seed: number;
+  concurrency: number;
+  max_tokens: number;
+  accuracy_pct: number;
+  correct: number;
+  /** Weighted across items: MMLU-Pro options counts vary, GPQA is uniformly 4-way. */
+  random_baseline_pct: number;
+  unparsed: number;
+  truncated_at_max_tokens: number;
+  errors: number;
+  mean_completion_tokens: number | null;
+  wall_minutes: number;
+  by_category: Record<string, { correct: number; n: number; pct: number }>;
+}
+
+export interface IntelligenceJob {
+  benchId: string;
+  sparkId: string;
+  status: "running" | "completed" | "failed" | "cancelled";
+  startedAt: number;
+  completedAt: number | null;
+  config: {
+    port: number | null;
+    modelId: string | null;
+    benchmark: string;
+    n: number;
+    seed: number;
+    concurrency: number;
+    maxTokens: number;
+    thinking: boolean;
+    endpoint?: string | null;
+    backfilled?: boolean;
+  };
+  progress: { done: number; total: number | null; accuracyPct: number | null };
+  summary: IntelligenceSummary | null;
+  error: string | null;
+  durationMs: number;
+}
+
+export interface IntelligenceDefaults {
+  benchmarks: string[];
+  defaultBenchmark: string;
+  defaultN: number;
+  maxN: number;
+  defaultConcurrency: number;
+  maxConcurrency: number;
+  defaultMaxTokens: number;
+  historyLimit: number;
+}
+
+export interface IntelligenceListResponse {
+  active: IntelligenceJob | null;
+  history: IntelligenceJob[];
+  historyTotal: number;
+  defaults: IntelligenceDefaults;
+}
+
+export interface StartIntelligenceRequest {
+  port: number;
+  modelId: string;
+  benchmark: string;
+  /** 0 means the whole split. */
+  n: number;
+  seed?: number;
+  concurrency?: number;
+  maxTokens?: number;
+  thinking?: boolean;
 }

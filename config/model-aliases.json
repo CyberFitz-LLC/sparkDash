@@ -1,0 +1,3 @@
+{
+  "_comment": "Maps a recorded model id onto its canonical name so one model does not occupy two rows in the comparison view. Format: \"recorded-id\": \"canonical-id\". An id absent from this file is used exactly as recorded. Edits take effect without a restart."
+}

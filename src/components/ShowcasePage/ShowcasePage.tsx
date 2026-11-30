@@ -216,7 +216,12 @@ export function ShowcasePage({ sparkId, embedded = false }: ShowcasePageProps) {
   const [serverTpsMax, setServerTpsMax] = useState<number | null>(null);
   const [aggregatePeakTps, setAggregatePeakTps] = useState(0);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const HISTORY_PAGE_SIZE = 20;
+
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [historyOffset, setHistoryOffset] = useState(0);
+  const [historyTotal, setHistoryTotal] = useState(0);
+  const historyOffsetRef = useRef(0);
   const [history, setHistory] = useState<ShowcaseHistorySummary[]>([]);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [viewingHistory, setViewingHistory] = useState(false);
@@ -497,12 +502,29 @@ export function ShowcasePage({ sparkId, embedded = false }: ShowcasePageProps) {
     });
   }, []);
 
-  const refreshHistory = useCallback(async () => {
+  const refreshHistory = useCallback(
+    async (offsetArg?: number) => {
     if (!sparkId) return;
+    const offset = Math.max(0, offsetArg ?? historyOffsetRef.current);
     setHistoryLoading(true);
     try {
-      const data = await listShowcase(sparkId);
-      setHistory(data.history || []);
+      const data = await listShowcase(sparkId, {
+        offset,
+        limit: HISTORY_PAGE_SIZE,
+      });
+      const rows = data.history || [];
+      if (!rows.length && offset > 0) {
+        historyOffsetRef.current = 0;
+        setHistoryOffset(0);
+        const first = await listShowcase(sparkId, { limit: HISTORY_PAGE_SIZE });
+        setHistory(first.history || []);
+        setHistoryTotal(first.historyTotal ?? (first.history?.length || 0));
+        return;
+      }
+      setHistory(rows);
+      setHistoryTotal(data.historyTotal ?? offset + rows.length);
+      historyOffsetRef.current = offset;
+      setHistoryOffset(offset);
     } catch {
       /* ignore list failures in UI */
     } finally {
@@ -1122,6 +1144,37 @@ export function ShowcasePage({ sparkId, embedded = false }: ShowcasePageProps) {
                   );
                 })}
               </ul>
+            )}
+            {historyTotal > HISTORY_PAGE_SIZE && (
+              <div className="showcase-history__pager">
+                <button
+                  type="button"
+                  className="showcase-btn showcase-btn--ghost"
+                  disabled={historyLoading || historyOffset <= 0}
+                  onClick={() =>
+                    void refreshHistory(historyOffset - HISTORY_PAGE_SIZE)
+                  }
+                >
+                  ‹ {t("text.newer")}
+                </button>
+                <span className="showcase-history__pager-label">
+                  {historyOffset + 1}–{historyOffset + history.length} {t("text.of")}{" "}
+                  {historyTotal}
+                </span>
+                <button
+                  type="button"
+                  className="showcase-btn showcase-btn--ghost"
+                  disabled={
+                    historyLoading ||
+                    historyOffset + HISTORY_PAGE_SIZE >= historyTotal
+                  }
+                  onClick={() =>
+                    void refreshHistory(historyOffset + HISTORY_PAGE_SIZE)
+                  }
+                >
+                  {t("text.older")} ›
+                </button>
+              </div>
             )}
           </div>
         )}

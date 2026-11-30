@@ -11,6 +11,7 @@
     "prefill": { "label": "Prefill", "blurb": "Prompt processing speed and time to first token across context sizes." },
     "quality": { "label": "Quality", "blurb": "A fixed, seeded quality suite to compare models, quantisations and KV-cache formats.", "tab": "Suite" },
     "toolEval": { "label": "Tool Eval Bench", "blurb": "Tool-calling quality across 69 deterministic scenarios (selection, parameters, multi-step, safety).", "family": "Tool Eval Bench" },
+    "intelligence": { "label": "Intelligence", "blurb": "MMLU-Pro / GPQA via an optional capability_eval.py harness.", "tab": "Intelligence", "needSpark": "Open this from a Spark to choose which unit to evaluate." },
     "qualityCompare": {
       "label": "Quality compare",
       "blurb": "Any two saved quality runs side by side, from any units: where one build is better, in plain words and in numbers.",

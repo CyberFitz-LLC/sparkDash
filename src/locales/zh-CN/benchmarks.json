@@ -11,6 +11,7 @@
     "prefill": { "label": "预填充", "blurb": "跨上下文长度测试提示词处理速度和首个 token 时间。" },
     "quality": { "label": "质量", "blurb": "使用固定随机种子的质量套件比较模型、量化方式和 KV 缓存格式。", "tab": "套件" },
     "toolEval": { "label": "工具调用评测", "blurb": "通过 69 个确定性场景评测工具调用质量（选择、参数、多步和安全）。", "family": "工具调用评测" },
+    "intelligence": { "label": "智力评测", "blurb": "通过可选的 capability_eval.py 运行 MMLU-Pro / GPQA。", "tab": "智力评测", "needSpark": "请从某个 Spark 打开此页，以选择要评测的单元。" },
     "qualityCompare": {
       "label": "质量比较",
       "blurb": "任意两次已保存的质量运行并排比较，可跨单元：用通俗语言和数字说明哪个构建更好。",

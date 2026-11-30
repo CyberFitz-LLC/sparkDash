@@ -41,6 +41,7 @@ import {
   ThermometerIcon,
   BotIcon,
   CoinsIcon,
+  ChartIcon,
   ExpandIcon,
   KeyIcon,
   DiskIcon,
@@ -56,6 +57,7 @@ import {
   TEMPS_ID,
   TOKENS_ID,
   COST_ID,
+  COMPARE_ID,
   KIOSK_ID,
   API_KEYS_ID,
   TRAINING_ID,
@@ -67,6 +69,7 @@ import {
 } from "./constants";
 import { TokensPage } from "./components/TokensPage/TokensPage";
 import { CostPage } from "./components/CostPage/CostPage";
+import { ComparePage } from "./components/ComparePage/ComparePage";
 import { ApiKeysPage } from "./components/ApiKeysPage/ApiKeysPage";
 import { TrainingPage } from "./components/TrainingPage/TrainingPage";
 import { EnergyPage } from "./components/EnergyPage/EnergyPage";
@@ -494,6 +497,7 @@ function DashboardApp() {
     cmds.push(
       { id: "nav:tokens", group: t("commands.goTo"), label: t("nav.tokens"), hint: t("commands.page"), icon: <TokensIcon className="h-4 w-4" />, keywords: "Token totals llm tokens generated prompt cached usage", run: () => navigate(TOKENS_ID) },
       { id: "nav:cost", group: t("commands.goTo"), label: t("nav.cost"), hint: t("commands.page"), icon: <CoinsIcon className="h-4 w-4" />, keywords: "Cost compare cost price money usd dollars api hosted opus sonnet gpt gemini compare", run: () => navigate(COST_ID) },
+      { id: "nav:compare", group: t("commands.goTo"), label: t("nav.compare"), hint: t("commands.page"), icon: <ChartIcon className="h-4 w-4" />, keywords: "compare models results benchmark intelligence quality mmlu gpqa", run: () => navigate(COMPARE_ID) },
       { id: "nav:energy", group: t("commands.goTo"), label: t("nav.energy"), hint: t("commands.page"), icon: <BoltIcon className="h-4 w-4" />, keywords: "Fleet energy power kwh watts cost electricity", run: () => navigate(ENERGY_ID) },
       { id: "nav:temps", group: t("commands.goTo"), label: t("nav.temps"), hint: t("commands.page"), icon: <ThermometerIcon className="h-4 w-4" />, keywords: "Temps gpu temperature thermal temps heat cooling", run: () => navigate(TEMPS_ID) },
       { id: "nav:showcase", group: t("commands.goTo"), label: t("nav.showcase"), hint: t("commands.page"), icon: <TerminalIcon className="h-4 w-4" />, keywords: "Showcase prompts terminals stream demo", run: () => navigate(SHOWCASE_ID) },
@@ -610,6 +614,8 @@ function DashboardApp() {
                 <TokensPage sparks={displaySparks} onSelectSpark={navigate} />
               ) : activeId === COST_ID ? (
                 <CostPage />
+              ) : activeId === COMPARE_ID ? (
+                <ComparePage />
               ) : activeId === API_KEYS_ID ? (
                 apiKeysEnabled ? <ApiKeysPage /> : null
               ) : activeId === TRAINING_ID ? (
