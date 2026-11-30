@@ -37,6 +37,9 @@ import type {
   Settings,
   ShowcaseListResponse,
   ResultsResponse,
+  IntelligenceJob,
+  IntelligenceListResponse,
+  StartIntelligenceRequest,
   ShowcaseSessionState,
   ShowcaseStartRequest,
   ShowcaseStartResponse,
@@ -1228,4 +1231,37 @@ export function listResults(opts?: {
   }
   const q = params.toString();
   return apiFetch(`/api/results${q ? `?${q}` : ""}`);
+}
+
+export function startIntelligence(
+  id: string,
+  body: StartIntelligenceRequest
+): Promise<IntelligenceJob> {
+  return apiFetch(`/api/sparks/${id}/llm/intelligence`, {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+}
+
+export function listIntelligence(
+  id: string,
+  opts?: { offset?: number; limit?: number }
+): Promise<IntelligenceListResponse> {
+  const params = new URLSearchParams();
+  if (opts?.offset != null && opts.offset > 0) params.set("offset", String(Math.trunc(opts.offset)));
+  if (opts?.limit != null && opts.limit > 0) params.set("limit", String(Math.trunc(opts.limit)));
+  const q = params.toString();
+  return apiFetch(`/api/sparks/${id}/llm/intelligence${q ? `?${q}` : ""}`);
+}
+
+export function getIntelligence(id: string, benchId: string): Promise<IntelligenceJob> {
+  return apiFetch(`/api/sparks/${id}/llm/intelligence/${benchId}`);
+}
+
+export function cancelIntelligence(id: string, benchId: string): Promise<IntelligenceJob> {
+  return apiFetch(`/api/sparks/${id}/llm/intelligence/${benchId}`, { method: "DELETE" });
+}
+
+export function clearIntelligenceHistory(id: string): Promise<{ success: boolean }> {
+  return apiFetch(`/api/sparks/${id}/llm/intelligence`, { method: "DELETE" });
 }

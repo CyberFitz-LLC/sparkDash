@@ -83,6 +83,10 @@
     "qualityCompare": {
       "label": "质量比较",
       "blurb": "任意两次已保存的质量运行并排比较，可跨单元。"
+    },
+    "intelligence": {
+      "label": "智力评测",
+      "blurb": "通过可选的 capability_eval.py 运行 MMLU-Pro / GPQA。"
     }
   },
   "palette": {

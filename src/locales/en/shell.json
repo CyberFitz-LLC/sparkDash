@@ -83,6 +83,10 @@
     "qualityCompare": {
       "label": "Quality compare",
       "blurb": "Any two saved quality runs side by side, from any units."
+    },
+    "intelligence": {
+      "label": "Intelligence",
+      "blurb": "MMLU-Pro / GPQA via an optional capability_eval.py harness."
     }
   },
   "palette": {

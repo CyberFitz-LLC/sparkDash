@@ -42,6 +42,10 @@ export const CONFIG_PATH_VARS = [
   // Opt-in power meters: the isolated path never exists, so tests run with them off.
   "POWER_METERS_CONFIG_PATH",
   "MODEL_ALIASES_PATH",
+  "INTELLIGENCE_HISTORY_PATH",
+  "INTELLIGENCE_ACTIVE_PATH",
+  "CAPABILITY_OUT_DIR",
+  "CAPABILITY_EVAL_PATH",
 ];
 
 /** Variables that point at a directory the server writes into. */

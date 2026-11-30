@@ -162,6 +162,8 @@
     "decode": "Decode",
     "prefill": "Prefill",
     "quality": "Quality",
+    "intelligence": "Intelligence",
+    "intelligenceHelp": "MMLU-Pro / GPQA through the optional capability harness. Long-running; one at a time.",
     "remove": "Remove",
     "settings": {
       "hint": "HTTP port of the LLM server on this Spark (vLLM / llama.cpp / sglang / ds4 / EXL3 / TensorFold / Radiance / OpenAI-compatible gateway).",
