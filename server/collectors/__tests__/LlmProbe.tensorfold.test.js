@@ -345,3 +345,79 @@ test("_applyTensorFoldHealth: prefillActive follows streams.prefilling and the l
   probe._applyTensorFoldHealth(h(3000, 12, 1), 2);
   assert.equal(probe.prefillTps, 0);
 });
+
+
+function metricsRes(lines) {
+  const body = Array.isArray(lines) ? lines.join("\n") : String(lines);
+  return { ok: true, status: 200, text: async () => body, json: async () => ({}) };
+}
+
+function schedulerMetrics({ decode, prefill, prompt = 100, gen = 20, cached = 40, running = 1, waiting = 0, lanes = 4 }) {
+  return [
+    "tensorfold:requests_running " + running,
+    "tensorfold:requests_waiting " + waiting,
+    "tensorfold:prompt_tokens_total " + prompt,
+    "tensorfold:prompt_tokens_cached_total " + cached,
+    "tensorfold:generation_tokens_total " + gen,
+    "tensorfold:lanes " + lanes,
+    'tensorfold:scheduler_tokens_total{mode="prefill_compute"} ' + prefill,
+    'tensorfold:scheduler_tokens_total{mode="decode"} ' + decode,
+  ].join("\n");
+}
+
+test("_tensorfoldHealthHasExl3Counters: bare and live-only bodies are false", () => {
+  assert.equal(LlmProbe._tensorfoldHealthHasExl3Counters({ status: "ok" }), false);
+  assert.equal(LlmProbe._tensorfoldHealthHasExl3Counters({ ok: true }), false);
+  assert.equal(LlmProbe._tensorfoldHealthHasExl3Counters({ live: { decode_tokens_per_second: 10 } }), false);
+  assert.equal(LlmProbe._tensorfoldHealthHasExl3Counters({ completion_tokens_total: 20 }), true);
+  assert.equal(LlmProbe._tensorfoldHealthHasExl3Counters(null), false);
+});
+
+test("_applyTensorFoldHealth: bare {status: ok} does not pin slots at 1 or zero later rates", () => {
+  const probe = new LlmProbe({ lanIp: "127.0.0.1" }, 8888);
+  probe.generationTps = 12;
+  probe.slotsTotal = 4;
+  probe._applyTensorFoldHealth({ status: "ok" }, 2);
+  assert.equal(probe.slotsTotal, 4);
+  assert.equal(probe.generationTps, 12);
+});
+
+test("probe: bare TensorFold /health plus /metrics yields live tok/s, cached totals and 4 lanes across two polls", async () => {
+  const probe = new LlmProbe({ lanIp: "10.0.0.1" }, 8888);
+  let polls = 0;
+  probe._fetch = async (url) => {
+    const u = String(url);
+    if (u.endsWith("/slots")) return notFound();
+    if (u.endsWith("/v1/models")) return jsonRes(CUDA_MODELS);
+    if (u.endsWith("/health")) return jsonRes({ status: "ok" });
+    if (u.endsWith("/metrics")) {
+      polls += 1;
+      if (polls === 1) return metricsRes(schedulerMetrics({ decode: 100, prefill: 200, cached: 40, lanes: 4 }));
+      return metricsRes(schedulerMetrics({ decode: 160, prefill: 400, prompt: 150, gen: 40, cached: 50, running: 2, lanes: 4 }));
+    }
+    return notFound();
+  };
+
+  const first = await probe.probe();
+  assert.equal(first.backend, "tensorfold");
+  assert.equal(first.modelId, "Qwen3.8-Flash-Next-MLX-4bit-MTP");
+  assert.equal(first.generationTps, 0); // first sample seeds the baseline
+  assert.equal(first.prefillTps, 0);
+  assert.equal(first.totalOutputTokens, 20);
+  assert.equal(first.totalPromptTokens, 100);
+  assert.equal(first.totalCachedTokens, 40);
+  assert.equal(first.slotsTotal, 4);
+  assert.equal(first.requestsRunning, 1);
+
+  // Force the poll-window used for scheduler deltas (lastProbeTime was just set).
+  probe.lastProbeTime = Date.now() - 2000;
+  const second = await probe.probe();
+  assert.equal(second.generationTps, 30); // (160-100)/2
+  assert.equal(second.prefillTps, 100); // (400-200)/2
+  assert.equal(second.totalOutputTokens, 40);
+  assert.equal(second.totalPromptTokens, 150);
+  assert.equal(second.totalCachedTokens, 50);
+  assert.equal(second.slotsTotal, 4);
+  assert.equal(second.requestsRunning, 2);
+  assert.notEqual(second.slotsTotal, 1);
+});

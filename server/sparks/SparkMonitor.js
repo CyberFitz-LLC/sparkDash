@@ -203,6 +203,8 @@ export class SparkMonitor {
      * @type {Map<number, number>}
      */
     this._llmLastActiveAt = new Map();
+    /** Previous LLM token totals per port, for lastActiveAt when tok/s stays 0. */
+    this._llmLastTokenTotals = new Map();
 
     // Hardware summary: kind "spark" uses the static DGX Spark specs; kind
     // "host" (dedicated GPU Linux box) detects real hardware once in the
@@ -503,13 +505,33 @@ export class SparkMonitor {
       ports.add(port);
       const gen = Number(entry.generationTps);
       const pre = Number(entry.prefillTps);
-      if ((Number.isFinite(gen) && gen > 0) || (Number.isFinite(pre) && pre > 0)) {
+      const out = Number(entry.totalOutputTokens);
+      const prompt = Number(entry.totalPromptTokens);
+      const running = Number(entry.requestsRunning);
+      const prev = this._llmLastTokenTotals.get(port);
+      const totalsUp =
+        (Number.isFinite(out) && prev?.out != null && out > prev.out) ||
+        (Number.isFinite(prompt) && prev?.prompt != null && prompt > prev.prompt);
+      const live =
+        (Number.isFinite(gen) && gen > 0) ||
+        (Number.isFinite(pre) && pre > 0) ||
+        (Number.isFinite(running) && running > 0);
+      if (live || totalsUp) {
         this._llmLastActiveAt.set(port, now);
+      }
+      if (Number.isFinite(out) || Number.isFinite(prompt)) {
+        this._llmLastTokenTotals.set(port, {
+          out: Number.isFinite(out) ? out : prev?.out ?? null,
+          prompt: Number.isFinite(prompt) ? prompt : prev?.prompt ?? null,
+        });
       }
       return { ...entry, lastActiveAt: this._llmLastActiveAt.get(port) ?? null };
     });
     for (const port of this._llmLastActiveAt.keys()) {
       if (!ports.has(port)) this._llmLastActiveAt.delete(port);
+    }
+    for (const port of this._llmLastTokenTotals.keys()) {
+      if (!ports.has(port)) this._llmLastTokenTotals.delete(port);
     }
     return stamped;
   }

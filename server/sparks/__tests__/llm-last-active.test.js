@@ -22,8 +22,8 @@ function spark(llmPorts = [8888, 30000]) {
   };
 }
 
-function sample(generationTps, prefillTps) {
-  return { available: true, backend: "vllm", modelId: "m", generationTps, prefillTps, error: null };
+function sample(generationTps, prefillTps, extra = {}) {
+  return { available: true, backend: "vllm", modelId: "m", generationTps, prefillTps, error: null, ...extra };
 }
 
 /** Monitor whose probes return whatever `rates` holds for their port. */
@@ -94,4 +94,35 @@ test("a port that is removed and re-added starts over at null", async (t) => {
   for (const probe of monitor.llmProbes.values()) probe.probe = async () => sample(0, 0);
   await monitor._pollDomain("llm");
   assert.equal(monitor.snapshot().metrics.llm[0].lastActiveAt, null);
+});
+
+test("token totals increase counts as serving even at 0 tok/s", async (t) => {
+  let clock = 1_000_000;
+  t.mock.method(Date, "now", () => clock);
+  const { monitor } = scriptedMonitor(t, [8888]);
+
+  // First poll seeds the previous totals; lastActiveAt stays null (no rate, no prior).
+  for (const probe of monitor.llmProbes.values()) {
+    probe.probe = async () => sample(0, 0, { totalOutputTokens: 10, totalPromptTokens: 100, requestsRunning: 0 });
+  }
+  await monitor._pollDomain("llm");
+  assert.equal(monitor.snapshot().metrics.llm[0].lastActiveAt, null);
+
+  clock = 2_000_000;
+  for (const probe of monitor.llmProbes.values()) {
+    probe.probe = async () => sample(0, 0, { totalOutputTokens: 25, totalPromptTokens: 100, requestsRunning: 0 });
+  }
+  await monitor._pollDomain("llm");
+  assert.equal(monitor.snapshot().metrics.llm[0].lastActiveAt, 2_000_000);
+});
+
+test("requestsRunning > 0 counts as serving even at 0 tok/s and unchanged totals", async (t) => {
+  let clock = 8_000_000;
+  t.mock.method(Date, "now", () => clock);
+  const { monitor } = scriptedMonitor(t, [8888]);
+  for (const probe of monitor.llmProbes.values()) {
+    probe.probe = async () => sample(0, 0, { totalOutputTokens: 10, totalPromptTokens: 10, requestsRunning: 1 });
+  }
+  await monitor._pollDomain("llm");
+  assert.equal(monitor.snapshot().metrics.llm[0].lastActiveAt, 8_000_000);
 });
