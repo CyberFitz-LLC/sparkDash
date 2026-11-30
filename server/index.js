@@ -63,6 +63,10 @@ import {
   intelligenceBenchManager,
   INTELLIGENCE_DEFAULTS,
 } from "./collectors/IntelligenceBench.js";
+import {
+  judgedQualityBenchManager,
+  JUDGED_QUALITY_DEFAULTS,
+} from "./collectors/JudgedQualityBench.js";
 import { InferenceActivityStore } from "./collectors/InferenceActivity.js";
 import { llmProbeHost } from "./collectors/llmHost.js";
 import { onceClose, resolveLlmHttpTarget } from "./collectors/llmTunnel.js";
@@ -661,6 +665,7 @@ app.get("/api/results", (req, res) => {
     stores.prefill.push(...prefillBenchManager.getHistory(s.id));
     stores.showcase.push(...showcaseManager.getHistory(s.id));
     stores.intelligence.push(...intelligenceBenchManager.getHistory(s.id));
+    stores.quality.push(...judgedQualityBenchManager.getHistory(s.id));
   }
 
   const sinceRaw = req.query.since;
@@ -681,7 +686,6 @@ app.get("/api/results", (req, res) => {
 
   res.json({ rows, total: all.length, facets: available });
 });
-
 
 // Ephemeral connectivity test — does not persist or start a monitor
 app.post("/api/sparks/test", async (req, res) => {
@@ -1715,7 +1719,10 @@ app.post("/api/sparks/:id/llm/bench", async (req, res) => {
   }
 });
 
+
 /**
+ * Pagination for benchmark history, from ?offset= and ?limit=.
+ *
  * Both absent means "whole list", which is what clients written before
  * pagination existed expect. limit is capped so a stray ?limit=1000000 cannot
  * make the server serialise an unbounded response.
@@ -2373,6 +2380,7 @@ app.get("/api/sparks/:id/llm/showcase", (req, res) => {
 });
 
 /** Clear finished showcase history for a Spark. Does not cancel a running session. */
+
 app.post("/api/sparks/:id/llm/intelligence", async (req, res) => {
   const spark = registry.getSpark(req.params.id);
   if (!spark) return res.status(404).json({ error: "Spark not found" });
@@ -2440,6 +2448,72 @@ app.delete("/api/sparks/:id/llm/intelligence", (req, res) => {
   res.json({ success: true });
 });
 
+
+app.post("/api/sparks/:id/llm/judged-quality", async (req, res) => {
+  const spark = registry.getSpark(req.params.id);
+  if (!spark) return res.status(404).json({ error: "Spark not found" });
+  if (spark.workerNode) {
+    return res.status(403).json({ error: "Worker nodes do not expose a local LLM API" });
+  }
+  if (spark.llmMonitoring === false) {
+    return res.status(403).json({ error: "LLM monitoring is disabled for this Spark" });
+  }
+  try {
+    const port = req.body?.port;
+    const served = await resolveServedModelId(port);
+    const job = judgedQualityBenchManager.start({
+      sparkId: spark.id,
+      port,
+      modelId: served || req.body?.modelId,
+      judgeModel: req.body?.judgeModel,
+      maxTokens: req.body?.maxTokens,
+      temperature: req.body?.temperature,
+      thinking: req.body?.thinking === true,
+      apiKey: resolveLlmApiKey(spark, port),
+    });
+    res.status(202).json(job);
+  } catch (err) {
+    res.status(err.status || 500).json({ error: err.message });
+  }
+});
+
+app.get("/api/sparks/:id/llm/judged-quality", (req, res) => {
+  const spark = registry.getSpark(req.params.id);
+  if (!spark) return res.status(404).json({ error: "Spark not found" });
+  const { offset, limit } = parseHistoryPaging(req.query);
+  res.json({
+    active: judgedQualityBenchManager.getActive(spark.id),
+    history: judgedQualityBenchManager.getHistory(spark.id, { offset, limit }),
+    historyTotal: judgedQualityBenchManager.getHistoryCount(spark.id),
+    defaults: JUDGED_QUALITY_DEFAULTS,
+  });
+});
+
+app.get("/api/sparks/:id/llm/judged-quality/:benchId", (req, res) => {
+  const spark = registry.getSpark(req.params.id);
+  if (!spark) return res.status(404).json({ error: "Spark not found" });
+  const job = judgedQualityBenchManager.getJob(req.params.benchId);
+  if (!job) return res.status(404).json({ error: "Run not found" });
+  res.json(job);
+});
+
+app.delete("/api/sparks/:id/llm/judged-quality/:benchId", (req, res) => {
+  const spark = registry.getSpark(req.params.id);
+  if (!spark) return res.status(404).json({ error: "Spark not found" });
+  const job = judgedQualityBenchManager.cancel(req.params.benchId);
+  if (!job) return res.status(404).json({ error: "No running run with that id" });
+  res.json(job);
+});
+
+app.delete("/api/sparks/:id/llm/judged-quality", (req, res) => {
+  const spark = registry.getSpark(req.params.id);
+  if (!spark) return res.status(404).json({ error: "Spark not found" });
+  if (judgedQualityBenchManager.getActive(spark.id)) {
+    return res.status(409).json({ error: "Cannot clear history while a run is in progress" });
+  }
+  judgedQualityBenchManager.clearHistory(spark.id);
+  res.json({ success: true });
+});
 
 app.delete("/api/sparks/:id/llm/showcase", (req, res) => {
   const spark = registry.getSpark(req.params.id);

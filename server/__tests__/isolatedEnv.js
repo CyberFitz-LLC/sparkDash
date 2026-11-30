@@ -44,12 +44,12 @@ export const CONFIG_PATH_VARS = [
   "MODEL_ALIASES_PATH",
   "INTELLIGENCE_HISTORY_PATH",
   "INTELLIGENCE_ACTIVE_PATH",
-  "CAPABILITY_OUT_DIR",
-  "CAPABILITY_EVAL_PATH",
+  "JUDGED_QUALITY_HISTORY_PATH",
+  "QUALITY_HISTORY_PATH",
 ];
 
 /** Variables that point at a directory the server writes into. */
-export const CONFIG_DIR_VARS = ["TOOL_EVAL_RESULTS_DIR", "QUALITY_FIDELITY_DIR"];
+export const CONFIG_DIR_VARS = ["TOOL_EVAL_RESULTS_DIR", "QUALITY_FIDELITY_DIR", "CAPABILITY_OUT_DIR"];
 
 /** Env entries mapping each config path variable to a file (or directory) inside `dir`. */
 export function isolatedConfigEnv(dir) {
