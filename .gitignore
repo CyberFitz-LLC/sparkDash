@@ -65,3 +65,12 @@ __pycache__/
 !/docs/
 /docs/*
 !/docs/I18N-COVERAGE.md
+
+# Local / optional collector state (not the example override)
+docker-compose.override.yml
+config/intelligence-history.json
+config/intelligence-history.json.*
+config/intelligence-active.json
+config/judged-quality-history.json
+config/quality-history.json
+config/capability/

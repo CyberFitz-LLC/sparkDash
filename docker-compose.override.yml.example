@@ -1,0 +1,39 @@
+# Copy to docker-compose.override.yml on the host that runs SparkDash.
+# docker-compose.override.yml is gitignored so site paths and secrets stay local.
+#
+# Leave the committed docker-compose.yml and any existing settings.json alone.
+# Adjust the host paths and environment values for this machine.
+
+services:
+  sparkdash:
+    # volumes:
+    #   # Persist history and capability artefacts outside the container.
+    #   - /path/to/history:/data/history
+    #   # The capability_eval.py harness (MMLU-Pro / GPQA), read-only.
+    #   - /path/to/spark-bench:/spark-bench:ro
+    #   # Hugging Face token dir for gated datasets such as GPQA.
+    #   - /path/to/huggingface:/root/.huggingface:ro
+    environment:
+      # History and job files (leave unset to use files under ./config).
+      - BENCH_HISTORY_LIMIT=${BENCH_HISTORY_LIMIT:-200}
+      - PREFILL_BENCH_HISTORY_LIMIT=${PREFILL_BENCH_HISTORY_LIMIT:-200}
+      - SHOWCASE_HISTORY_LIMIT=${SHOWCASE_HISTORY_LIMIT:-200}
+      - BENCH_HISTORY_PATH=${BENCH_HISTORY_PATH:-}
+      - PREFILL_BENCH_HISTORY_PATH=${PREFILL_BENCH_HISTORY_PATH:-}
+      - SHOWCASE_HISTORY_PATH=${SHOWCASE_HISTORY_PATH:-}
+      - INTELLIGENCE_HISTORY_PATH=${INTELLIGENCE_HISTORY_PATH:-}
+      - INTELLIGENCE_ACTIVE_PATH=${INTELLIGENCE_ACTIVE_PATH:-}
+      - INTELLIGENCE_JOB_TIMEOUT_HOURS=${INTELLIGENCE_JOB_TIMEOUT_HOURS:-48}
+      - JUDGED_QUALITY_HISTORY_PATH=${JUDGED_QUALITY_HISTORY_PATH:-}
+      # Optional Intelligence harness. Defaults inside the image:
+      #   CAPABILITY_EVAL_PATH=/spark-bench/capability_eval.py
+      #   CAPABILITY_OUT_DIR=<app>/config/capability
+      - CAPABILITY_EVAL_PATH=${CAPABILITY_EVAL_PATH:-}
+      - CAPABILITY_OUT_DIR=${CAPABILITY_OUT_DIR:-}
+      - CAPABILITY_PYTHON=${CAPABILITY_PYTHON:-python3}
+      # Optional judged-quality judge (OpenAI-compatible). No default URL or key.
+      - JUDGE_BASE_URL=${JUDGE_BASE_URL:-}
+      - LITELLM_API_KEY=${LITELLM_API_KEY:-}
+      - JUDGE_MODEL=${JUDGE_MODEL:-}
+      # Optional compare-page alias map (defaults to ./config/model-aliases.json).
+      - MODEL_ALIASES_PATH=${MODEL_ALIASES_PATH:-}
